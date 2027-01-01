@@ -1,16 +1,14 @@
-import { initializeApp } from "firebase/app";
-import {
-  getAuth,
-  GoogleAuthProvider,
-  GithubAuthProvider,
-  setPersistence,
-  browserLocalPersistence,
-  browserSessionPersistence,
-} from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
-import { getAnalytics } from "firebase/analytics";
+import { initializeApp, getApp, getApps } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, GithubAuthProvider } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
+import { getAnalytics, isSupported } from 'firebase/analytics';
 
-const firebaseConfig = {
+/**
+ * Firebase web config. These values are public by design (they ship to the
+ * browser); access is controlled by Firestore security rules and the
+ * authorized-domains list in the Firebase console.
+ */
+export const firebaseConfig = {
   apiKey: import.meta.env.REACT_APP_FIREBASE_API_KEY,
   authDomain: import.meta.env.REACT_APP_FIREBASE_AUTH_DOMAIN,
   projectId: import.meta.env.REACT_APP_FIREBASE_PROJECT_ID,
@@ -20,46 +18,60 @@ const firebaseConfig = {
   measurementId: import.meta.env.REACT_APP_FIREBASE_MEASUREMENT_ID,
 };
 
-// Validate required environment variables
-const requiredEnvVars = [
-  "REACT_APP_FIREBASE_API_KEY",
-  "REACT_APP_FIREBASE_AUTH_DOMAIN",
-  "REACT_APP_FIREBASE_PROJECT_ID",
-  "REACT_APP_FIREBASE_STORAGE_BUCKET",
-  "REACT_APP_FIREBASE_MESSAGING_SENDER_ID",
-  "REACT_APP_FIREBASE_APP_ID",
+export const REQUIRED_ENV_VARS = [
+  'REACT_APP_FIREBASE_API_KEY',
+  'REACT_APP_FIREBASE_AUTH_DOMAIN',
+  'REACT_APP_FIREBASE_PROJECT_ID',
+  'REACT_APP_FIREBASE_STORAGE_BUCKET',
+  'REACT_APP_FIREBASE_MESSAGING_SENDER_ID',
+  'REACT_APP_FIREBASE_APP_ID',
 ];
 
-requiredEnvVars.forEach((varName) => {
-  if (!import.meta.env[varName]) {
-    console.error(`Missing environment variable: ${varName}`);
+/** Names of required env vars that are missing or blank. */
+export const missingEnvVars = REQUIRED_ENV_VARS.filter((name) => !String(import.meta.env[name] ?? '').trim());
+
+export const isFirebaseConfigured = missingEnvVars.length === 0;
+
+let app = null;
+let auth = null;
+let db = null;
+let googleProvider = null;
+let githubProvider = null;
+let analytics = null;
+
+if (isFirebaseConfigured) {
+  app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = getFirestore(app);
+
+  googleProvider = new GoogleAuthProvider();
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+  githubProvider = new GithubAuthProvider();
+
+  // Analytics is optional and only supported in some environments (not SSR,
+  // not all embedded browsers). Failure must never block the app from booting.
+  if (firebaseConfig.measurementId && typeof window !== 'undefined') {
+    isSupported()
+      .then((supported) => {
+        if (supported) analytics = getAnalytics(app);
+      })
+      .catch(() => {
+        /* analytics unavailable — ignore */
+      });
   }
-});
-
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const googleProvider = new GoogleAuthProvider();
-const githubProvider = new GithubAuthProvider();
-const db = getFirestore(app);
-const analytics = getAnalytics(app);
-
-// Set authentication persistence to local, with fallback to session
-try {
-  setPersistence(auth, browserLocalPersistence)
-    .then(() => {
-      console.log("Firebase persistence set to local");
-    })
-    .catch((error) => {
-      console.error("Error setting local persistence:", error.code, error.message);
-      // Fallback to session persistence
-      return setPersistence(auth, browserSessionPersistence)
-        .then(() => console.log("Fallback: Firebase persistence set to session"))
-        .catch((fallbackError) =>
-          console.error("Error setting session persistence:", fallbackError.code, fallbackError.message)
-        );
-    });
-} catch (error) {
-  console.error("Synchronous error in setPersistence:", error);
+} else if (import.meta.env.DEV) {
+  console.error(
+    `PasteJet: missing Firebase environment variables: ${missingEnvVars.join(', ')}. Copy .env.example to .env and fill in your Firebase web config.`,
+  );
 }
 
-export { auth, googleProvider, githubProvider, db, analytics };
+/*
+ * Note: auth persistence is intentionally not set here. Firebase Auth already
+ * defaults to browserLocalPersistence on the web; calling setPersistence at
+ * module load raced with onAuthStateChanged/getRedirectResult and could drop
+ * the restored session on reload.
+ */
+
+export { app, auth, db, googleProvider, githubProvider, analytics };
+export default app;
