@@ -86,6 +86,14 @@
   }
 }
 
+@layer components {
+  /* Full-width app shell used by the header, page bodies and footer so large
+     screens keep their content spread out instead of squeezed into the middle. */
+  .page-shell {
+    @apply w-full px-4 sm:px-6 lg:px-8 xl:px-10;
+  }
+}
+
 @layer utilities {
   .text-balance {
     text-wrap: balance;

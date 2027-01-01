@@ -282,7 +282,7 @@ export default function Home() {
       {/* Hero */}
       <section className="relative overflow-hidden border-b border-border">
         <div aria-hidden="true" className="bg-grid mask-fade-b pointer-events-none absolute inset-0 opacity-60" />
-        <div className="relative mx-auto w-full max-w-6xl px-4 pb-12 pt-14 sm:px-6 sm:pb-16 sm:pt-20">
+        <div className="page-shell relative pb-12 pt-14 sm:pb-16 sm:pt-20">
           <div className="mx-auto max-w-3xl text-center">
             <h1 className="text-balance text-[38px] font-semibold leading-[1.04] tracking-tight text-text sm:text-6xl">
               Collaborate, <span className="font-display text-[1.08em] font-normal italic">Create</span> and Share
@@ -339,7 +339,7 @@ export default function Home() {
       </section>
 
       {/* Paste composer */}
-      <section className="mx-auto w-full max-w-3xl px-4 py-10 sm:px-6 sm:py-12">
+      <section className="page-shell py-10 sm:py-12">
         {createdPaste && (
           <div
             role="status"
@@ -650,7 +650,7 @@ export default function Home() {
 
       {/* Feature strip */}
       <section className="border-t border-border bg-surface/40">
-        <div className="mx-auto w-full max-w-6xl px-4 py-12 sm:px-6 sm:py-14">
+        <div className="page-shell py-12 sm:py-14">
           <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-3">
             {FEATURES.map((feature) => (
               <Link
@@ -678,7 +678,7 @@ export default function Home() {
 
       {/* Footer */}
       <footer className="border-t border-border">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-[12.5px] text-subtle sm:flex-row sm:px-6">
+        <div className="page-shell flex flex-col items-center justify-between gap-3 py-6 text-[12.5px] text-subtle sm:flex-row">
           <div className="flex items-center gap-2">
             <LogoMark className="h-5 w-5" />
             <span>Paste, share and collaborate.</span>

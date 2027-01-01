@@ -3,26 +3,91 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PasteJet - Paste, share and collaborate</title>
+    <title>PasteJet - Pastebin, Clipboard Sync and Live Code Rooms</title>
     <meta
       name="description"
-      content="PasteJet is a fast pastebin with syntax highlighting, private links and real-time collaborative code rooms."
+      content="Share code with a fast pastebin, sync your clipboard across devices and code together in real-time CodeLab rooms. No account needed."
     />
+    <meta
+      name="keywords"
+      content="pastebin, share code online, clipboard sync, clipboard between devices, collaborative code editor, live code rooms, real-time code editor, CodeLab, PasteJet, online code editor, share text online"
+    />
+    <meta name="author" content="PasteJet" />
+    <meta name="robots" content="index, follow" />
+    <meta name="application-name" content="PasteJet" />
+    <meta name="apple-mobile-web-app-title" content="PasteJet" />
     <meta name="theme-color" content="#0a0b0d" />
-    <meta property="og:title" content="PasteJet - Paste, share and collaborate" />
+    <link rel="canonical" href="https://pastejet.vercel.app/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PasteJet" />
+    <meta property="og:url" content="https://pastejet.vercel.app/" />
+    <meta property="og:title" content="PasteJet - Pastebin, Clipboard Sync and Live Code Rooms" />
     <meta
       property="og:description"
-      content="Share code in seconds, sync clipboards across devices and code together in real time."
+      content="Share code with a fast pastebin, sync your clipboard across devices and code together in real-time CodeLab rooms. No account needed."
     />
-    <meta property="og:type" content="website" />
-    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:image" content="https://pastejet.vercel.app/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="PasteJet: paste, share and collaborate with fast pastes, clipboard sync and live CodeLab rooms"
+    />
+    <meta property="og:locale" content="en_US" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="PasteJet - Pastebin, Clipboard Sync and Live Code Rooms" />
+    <meta
+      name="twitter:description"
+      content="Share code with a fast pastebin, sync your clipboard across devices and code together in real-time CodeLab rooms. No account needed."
+    />
+    <meta name="twitter:image" content="https://pastejet.vercel.app/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="PasteJet: paste, share and collaborate with fast pastes, clipboard sync and live CodeLab rooms"
+    />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/favicon-32x32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/favicon-16x16.png" type="image/png" sizes="16x16" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="/site.webmanifest" />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wght@0,400..700;1,400..700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "PasteJet",
+        "alternateName": "PasteJet CodeLab",
+        "url": "https://pastejet.vercel.app/",
+        "description": "PasteJet is a fast pastebin with syntax highlighting, a cross-device clipboard sync tool and CodeLab rooms for real-time collaborative coding.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Any modern web browser",
+        "browserRequirements": "Requires JavaScript",
+        "inLanguage": "en",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "featureList": [
+          "Pastebin with syntax highlighting, private links and expiry",
+          "Clipboard sync across devices with short codes",
+          "Real-time collaborative CodeLab rooms with chat, audio and built-in code runs"
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

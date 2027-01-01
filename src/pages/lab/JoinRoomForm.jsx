@@ -41,7 +41,7 @@ export default function JoinRoomForm({
   };
 
   return (
-    <Card className="border-t-2 border-t-accent">
+    <Card className="flex h-full flex-col border-t-2 border-t-accent">
       <CardHeader className="flex-row items-start gap-3 space-y-0 p-5 pb-4 sm:p-6 sm:pb-4">
         <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent-soft text-accent">
           <LogIn className="h-4 w-4" aria-hidden="true" />
@@ -53,8 +53,8 @@ export default function JoinRoomForm({
           </p>
         </div>
       </CardHeader>
-      <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
-        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+      <CardContent className="flex flex-1 flex-col p-5 pt-0 sm:p-6 sm:pt-0">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-1 flex-col gap-4">
           {disabled && (
             <div className="rounded-lg border border-border bg-surface-2/60 px-3 py-2.5">
               <p className="flex items-start gap-2 text-[12px] leading-relaxed text-muted">
@@ -131,7 +131,7 @@ export default function JoinRoomForm({
 
           <Button
             type="submit"
-            className="h-11 w-full"
+            className="mt-auto h-11 w-full"
             disabled={disabled || submitting || !isCompleteCode(code)}
           >
             {submitting ? (

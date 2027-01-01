@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /dashboard
+Disallow: /view/
+
+Sitemap: https://pastejet.vercel.app/sitemap.xml
