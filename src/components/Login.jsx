@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Check, Github, LogIn } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Github, Info, LogIn, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getAuthErrorMessage } from '../lib/auth';
 import { Button } from './ui/button';
@@ -103,101 +103,122 @@ export default function Login() {
   };
 
   return (
-    <div className="relative flex min-h-[calc(100vh-3.5rem)] items-center justify-center overflow-hidden px-4 py-12 sm:py-16">
+    <div className="relative flex min-h-[calc(100vh-3.5rem)] items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-10">
       <div aria-hidden="true" className="bg-grid mask-fade-b pointer-events-none absolute inset-0 opacity-60" />
 
-      <div className="relative w-full max-w-[420px] animate-fade-up">
-        <div className="mb-7 text-center">
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.22em] text-accent">Optional account</p>
-          <h1 className="mt-2 text-[30px] font-semibold leading-tight tracking-tight text-text sm:text-[34px]">
-            Sign in to <span className="font-display text-[1.08em] font-normal italic">PasteJet</span>
-          </h1>
-          <p className="mx-auto mt-2.5 max-w-sm text-sm leading-relaxed text-muted">
-            PasteJet works without an account. Sign in to sync your work across devices and host CodeLab rooms.
-            Guests can still join rooms with a code and edit, chat and talk.
-          </p>
-        </div>
-
-        <Card className="p-5 shadow-lg sm:p-6">
-          {user && (
-            <div className="mb-5 rounded-lg border border-accent/25 bg-accent-soft px-3.5 py-3 text-[13px] leading-relaxed text-text">
-              {isLocalGuest
-                ? 'You are in a temporary session on this device. Sign in to start saving your work to an account.'
-                : 'You are using PasteJet without an account. Sign in below and anything you have made here stays linked to you.'}
+      <div className="relative w-full max-w-[880px] animate-fade-up">
+        <Card className="overflow-hidden shadow-lg">
+          <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(320px,360px)]">
+            <div className="p-6 pb-5 sm:p-8 sm:pb-6 lg:col-start-1 lg:row-start-1">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent-soft text-accent">
+                  <LogIn className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <p className="font-mono text-[11px] font-medium uppercase tracking-[0.22em] text-accent">
+                  Optional account
+                </p>
+              </div>
+              <h1 className="mt-4 text-[28px] font-semibold leading-tight tracking-tight text-text sm:text-[34px]">
+                Sign in to{' '}
+                <span className="font-display text-[1.08em] font-normal italic">PasteJet</span>
+              </h1>
+              <p className="mt-3 max-w-md text-sm leading-relaxed text-muted">
+                PasteJet works without an account. Sign in to sync your work across devices and host
+                CodeLab rooms. Guests can still join rooms with a code and edit, chat and talk.
+              </p>
+              <ul className="mt-5 space-y-2.5">
+                {BENEFITS.map((benefit) => (
+                  <li
+                    key={benefit}
+                    className="flex items-start gap-2.5 text-[13px] leading-snug text-muted"
+                  >
+                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-success/10 text-success">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                    {benefit}
+                  </li>
+                ))}
+              </ul>
             </div>
-          )}
 
-          {visibleError && (
-            <div
-              role="alert"
-              className="mb-5 flex items-start gap-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-3 text-[13px] leading-relaxed text-danger"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words">{visibleError}</span>
+            <div className="border-t border-border bg-surface-2/30 p-6 sm:p-8 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:flex lg:flex-col lg:justify-center lg:border-l lg:border-t-0">
+              {user && (
+                <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-accent/25 bg-accent-soft/70 px-3.5 py-3 text-[12.5px] leading-relaxed text-text">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                  <span>
+                    {isLocalGuest
+                      ? 'You are in a temporary session on this device. Sign in to start saving your work to an account.'
+                      : 'You are using PasteJet without an account. Sign in below and anything you have made here stays linked to you.'}
+                  </span>
+                </div>
+              )}
+
+              {visibleError && (
+                <div
+                  role="alert"
+                  className="mb-5 flex items-start gap-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-3 text-[13px] leading-relaxed text-danger"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{visibleError}</span>
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  className="w-full"
+                  onClick={() => handleProvider('google')}
+                  disabled={Boolean(busy)}
+                >
+                  {busy === 'google' ? <Spinner /> : <GoogleIcon />}
+                  {busy === 'google' ? 'Connecting to Google…' : 'Continue with Google'}
+                </Button>
+
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  className="w-full"
+                  onClick={() => handleProvider('github')}
+                  disabled={Boolean(busy)}
+                >
+                  {busy === 'github' ? <Spinner /> : <Github className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                  {busy === 'github' ? 'Connecting to GitHub…' : 'Continue with GitHub'}
+                </Button>
+              </div>
+
+              <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.16em] text-subtle">
+                <span className="h-px flex-1 bg-border" aria-hidden="true" />
+                or
+                <span className="h-px flex-1 bg-border" aria-hidden="true" />
+              </div>
+
+              <Link
+                to={skipTo}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-transparent px-5 text-[15px] font-medium text-text transition-colors hover:border-border-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              >
+                Continue without an account
+              </Link>
             </div>
-          )}
 
-          <div className="space-y-2.5">
-            <Button
-              variant="secondary"
-              size="lg"
-              className="w-full"
-              onClick={() => handleProvider('google')}
-              disabled={Boolean(busy)}
-            >
-              {busy === 'google' ? <Spinner /> : <GoogleIcon />}
-              {busy === 'google' ? 'Connecting to Google…' : 'Continue with Google'}
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="lg"
-              className="w-full"
-              onClick={() => handleProvider('github')}
-              disabled={Boolean(busy)}
-            >
-              {busy === 'github' ? <Spinner /> : <Github className="h-4 w-4 shrink-0" aria-hidden="true" />}
-              {busy === 'github' ? 'Connecting to GitHub…' : 'Continue with GitHub'}
-            </Button>
+            <div className="px-6 pb-6 sm:px-8 sm:pb-8 lg:col-start-1 lg:row-start-2 lg:flex lg:h-full lg:flex-col lg:justify-end lg:pt-0">
+              <p className="flex items-start gap-2 border-t border-border pt-4 text-[12.5px] leading-relaxed text-muted">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span>Pasting and joining CodeLab rooms work without an account.</span>
+              </p>
+            </div>
           </div>
-
-          <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.16em] text-subtle">
-            <span className="h-px flex-1 bg-border" aria-hidden="true" />
-            or
-            <span className="h-px flex-1 bg-border" aria-hidden="true" />
-          </div>
-
-          <Link
-            to={skipTo}
-            className="inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-transparent px-5 text-[15px] font-medium text-text transition-colors hover:border-border-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          >
-            Continue without an account
-          </Link>
-
-          <ul className="mt-5 space-y-2 border-t border-border pt-4">
-            {BENEFITS.map((benefit) => (
-              <li key={benefit} className="flex items-start gap-2 text-[12.5px] leading-snug text-muted">
-                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
-                {benefit}
-              </li>
-            ))}
-          </ul>
         </Card>
 
-        <div className="mt-6 text-center">
+        <div className="mt-5 text-center">
           <Link
             to="/"
-            className="inline-flex items-center gap-1.5 rounded-md text-[13px] font-medium text-muted transition-colors hover:text-text"
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[13px] font-medium text-muted transition-colors hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             Back to PasteJet
           </Link>
         </div>
-
-        <p className="mt-4 flex items-center justify-center gap-1.5 text-center text-[12px] text-subtle">
-          <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          Sign in is optional. Pasting and joining CodeLab rooms work without an account.
-        </p>
       </div>
     </div>
   );

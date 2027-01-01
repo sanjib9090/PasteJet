@@ -14,6 +14,17 @@ import { auth } from '../firebase';
 /** Popup failures that are worth retrying with a full-page redirect. */
 const POPUP_FALLBACK_CODES = new Set(['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment']);
 
+function canOpenPopup() {
+  return typeof window !== 'undefined' && typeof window.open === 'function';
+}
+
+/** Some in-app browsers expose Firebase popups without a working window.open. */
+function shouldFallBackToRedirect(error) {
+  if (!error) return false;
+  if (POPUP_FALLBACK_CODES.has(error.code)) return true;
+  return error.name === 'TypeError';
+}
+
 const LOCAL_GUEST_KEY = 'pastejet.guest.v1';
 
 /** Errors where linking a guest to an existing account should fall back to a normal sign-in. */
@@ -75,10 +86,17 @@ function createLocalGuest() {
 /* -------------------------------------------------------------------------- */
 
 async function popupOrRedirect(popupFn, redirectFn) {
+  // Skip the popup path when the browser has no window.open at all, then use a
+  // full-page redirect so sign-in still works in restricted webviews.
+  if (!canOpenPopup()) {
+    await redirectFn();
+    return { redirecting: true, user: null };
+  }
+
   try {
     return { redirecting: false, user: (await popupFn()).user };
   } catch (error) {
-    if (POPUP_FALLBACK_CODES.has(error?.code)) {
+    if (shouldFallBackToRedirect(error)) {
       await redirectFn();
       return { redirecting: true, user: null };
     }
@@ -196,6 +214,9 @@ const ERROR_MESSAGES = {
 /** Turns a Firebase error into a sentence that is safe to show to people. */
 export function getAuthErrorMessage(error, fallback = 'Something went wrong while signing in. Please try again.') {
   if (!error) return fallback;
+  if (error.name === 'TypeError' && /window\.open/i.test(String(error.message || ''))) {
+    return 'This browser cannot open a sign-in window. Open PasteJet in a regular browser tab and try again.';
+  }
   if (ERROR_MESSAGES[error.code]) return ERROR_MESSAGES[error.code];
   const raw = typeof error.message === 'string' ? error.message.replace(/^Firebase:\s*/, '').replace(/\(auth\/.*\)\.?/, '').trim() : '';
   return raw || fallback;
