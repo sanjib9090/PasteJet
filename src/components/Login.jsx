@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, Check, Github, Info, LogIn, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -55,6 +55,7 @@ export default function Login() {
   const {
     user,
     firebaseUser,
+    initializing,
     isLocalGuest,
     signIn,
     redirectError,
@@ -66,6 +67,19 @@ export default function Login() {
 
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
+  const busyRef = useRef(false);
+
+  // Returning from a provider or the browser back button can restore this
+  // page from the back-forward cache with the old busy state still set.
+  useEffect(() => {
+    const handlePageShow = (event) => {
+      if (!event.persisted) return;
+      busyRef.current = false;
+      setBusy(null);
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   const nextParam = new URLSearchParams(location.search).get('next');
   const requestedFrom = location.state?.from || nextParam;
@@ -83,9 +97,11 @@ export default function Login() {
   }
 
   const visibleError = error || redirectError || authError;
+  const providerDisabled = Boolean(busy) || initializing;
 
   const handleProvider = async (providerId) => {
-    if (busy) return;
+    if (busyRef.current || initializing) return;
+    busyRef.current = true;
     setBusy(providerId);
     setError(null);
     clearRedirectError();
@@ -97,6 +113,7 @@ export default function Login() {
       // When redirecting, the page is leaving, so keep the busy state visible.
     } catch (err) {
       console.warn('Sign-in failed:', err?.code || err);
+      busyRef.current = false;
       setError(getAuthErrorMessage(err));
       setBusy(null);
     }
@@ -169,7 +186,7 @@ export default function Login() {
                   size="lg"
                   className="w-full"
                   onClick={() => handleProvider('google')}
-                  disabled={Boolean(busy)}
+                  disabled={providerDisabled}
                 >
                   {busy === 'google' ? <Spinner /> : <GoogleIcon />}
                   {busy === 'google' ? 'Connecting to Google…' : 'Continue with Google'}
@@ -180,7 +197,7 @@ export default function Login() {
                   size="lg"
                   className="w-full"
                   onClick={() => handleProvider('github')}
-                  disabled={Boolean(busy)}
+                  disabled={providerDisabled}
                 >
                   {busy === 'github' ? <Spinner /> : <Github className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   {busy === 'github' ? 'Connecting to GitHub…' : 'Continue with GitHub'}
