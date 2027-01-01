@@ -23,6 +23,63 @@ const NAV_ITEMS = [
   { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
 ];
 
+const SITE_ORIGIN = 'https://pastejet.vercel.app';
+
+const ROUTE_META = {
+  '/': {
+    title: 'PasteJet - Pastebin, Clipboard Sync and Live Code Rooms',
+    description:
+      'Share code with a fast pastebin, sync your clipboard across devices and code together in real-time CodeLab rooms. No account needed.',
+  },
+  '/codelab': {
+    title: 'CodeLab - Live Collaborative Code Editor | PasteJet',
+    description:
+      'Create or join a CodeLab room to edit code together in real time with live cursors, chat, audio and built-in code runs. Guests welcome.',
+  },
+  '/clipboard': {
+    title: 'Clipboard Sync - Send Text Between Devices | PasteJet',
+    description:
+      'Copy text on one device and pick it up on another with a short six-character code. PasteJet Clipboard syncs instantly in the browser.',
+  },
+  '/dashboard': {
+    title: 'Dashboard - Your Pastes and Links | PasteJet',
+    description:
+      'Track views, copy links and clean up the pastes you have shared from one simple PasteJet dashboard.',
+  },
+  '/login': {
+    title: 'Sign in | PasteJet',
+    description:
+      'Sign in with Google or GitHub to keep your pastes, custom links and CodeLab rooms tied to your account.',
+  },
+};
+
+function applyRouteMeta(pathname) {
+  if (typeof document === 'undefined') return;
+  // PasteView sets its own title from the paste metadata.
+  if (pathname.startsWith('/view/')) return;
+
+  const meta = ROUTE_META[pathname] || {
+    title: 'Page not found | PasteJet',
+    description: 'The page you are looking for does not exist. Head back to PasteJet to create a paste or start a CodeLab room.',
+  };
+  const url = `${SITE_ORIGIN}${pathname === '/' ? '/' : pathname}`;
+
+  document.title = meta.title;
+
+  const setContent = (selector, attribute, value) => {
+    const element = document.querySelector(selector);
+    if (element) element.setAttribute(attribute, value);
+  };
+
+  setContent('link[rel="canonical"]', 'href', url);
+  setContent('meta[name="description"]', 'content', meta.description);
+  setContent('meta[property="og:url"]', 'content', url);
+  setContent('meta[property="og:title"]', 'content', meta.title);
+  setContent('meta[property="og:description"]', 'content', meta.description);
+  setContent('meta[name="twitter:title"]', 'content', meta.title);
+  setContent('meta[name="twitter:description"]', 'content', meta.description);
+}
+
 export default function Layout({ children }) {
   const { user, isFullAccount, signOut } = useAuth();
   const [theme, setTheme] = useState(() => getInitialTheme());
@@ -40,6 +97,7 @@ export default function Layout({ children }) {
 
   useEffect(() => {
     window.scrollTo(0, 0);
+    applyRouteMeta(location.pathname);
   }, [location.pathname]);
 
   const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'));
@@ -62,7 +120,7 @@ export default function Layout({ children }) {
   return (
     <div className="flex min-h-screen flex-col bg-bg text-text">
       <header className="sticky top-0 z-40 border-b border-border bg-bg/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="page-shell flex h-14 items-center justify-between gap-3">
           <div className="flex items-center gap-6">
             <Link to="/" aria-label="PasteJet home" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
               <Wordmark />
