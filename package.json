@@ -2,7 +2,7 @@
   "name": "pastejet",
   "private": true,
   "version": "1.0.0",
-  "description": "PasteJet — a fast pastebin with real-time code rooms and clipboard sync.",
+  "description": "PasteJet is a fast pastebin with real-time code rooms and clipboard sync.",
   "license": "MIT",
   "repository": {
     "type": "git",
