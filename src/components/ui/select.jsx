@@ -1,107 +1,32 @@
 import React from 'react';
+import { ChevronDown } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
-const Select = ({ children, value, onValueChange }) => {
-  const [isOpen, setIsOpen] = React.useState(false);
-  const [selectedValue, setSelectedValue] = React.useState(value);
-
-  React.useEffect(() => {
-    setSelectedValue(value);
-  }, [value]);
-
-  const handleSelect = (newValue) => {
-    setSelectedValue(newValue);
-    onValueChange?.(newValue);
-    setIsOpen(false);
-  };
-
-  return (
-    <div className="relative">
-      {React.Children.map(children, child => {
-        if (child.type === SelectTrigger) {
-          return React.cloneElement(child, {
-            onClick: () => setIsOpen(!isOpen),
-            'aria-expanded': isOpen,
-            value: selectedValue,
-            isOpen
-          });
-        }
-        if (child.type === SelectContent) {
-          return React.cloneElement(child, {
-            isOpen,
-            onSelect: handleSelect
-          });
-        }
-        return child;
-      })}
-    </div>
-  );
-};
-
-const SelectTrigger = React.forwardRef(({ className, children, onClick, isOpen, ...props }, ref) => (
-  <button
-    ref={ref}
-    type="button"
-    className={cn(
-      'flex h-10 w-full items-center justify-between rounded-md border border-input bg-transparent px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
-      className
-    )}
-    onClick={onClick}
-    {...props}
-  >
-    {children}
-    <svg
-      className={cn('h-4 w-4 opacity-50 transition-transform', isOpen && 'rotate-180')}
-      fill="none"
-      stroke="currentColor"
-      viewBox="0 0 24 24"
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-    </svg>
-  </button>
-));
-SelectTrigger.displayName = 'SelectTrigger';
-
-const SelectValue = ({ placeholder, value }) => {
-  return <span>{value || placeholder}</span>;
-};
-
-const SelectContent = React.forwardRef(({ className, children, isOpen, onSelect, ...props }, ref) => {
-  if (!isOpen) return null;
-
-  return (
-    <div
+/**
+ * Styled native <select>. Native controls keep keyboard, screen-reader and
+ * mobile behaviour intact, and work inside forms without extra state.
+ */
+const Select = React.forwardRef(({ className, containerClassName, children, ...props }, ref) => (
+  <div className={cn('relative w-full', containerClassName)}>
+    <select
       ref={ref}
       className={cn(
-        'absolute top-full left-0 right-0 z-50 mt-1 max-h-60 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md',
-        className
+        'h-9 w-full appearance-none rounded-lg border border-border bg-surface-2/60 pl-3 pr-8 text-sm text-text transition-colors',
+        'hover:border-border-strong focus:border-accent/70 focus:outline-none focus:ring-2 focus:ring-accent/20',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        className,
       )}
       {...props}
     >
-      {React.Children.map(children, child => {
-        if (child.type === SelectItem) {
-          return React.cloneElement(child, { onSelect });
-        }
-        return child;
-      })}
-    </div>
-  );
-});
-SelectContent.displayName = 'SelectContent';
-
-const SelectItem = React.forwardRef(({ className, children, value, onSelect, ...props }, ref) => (
-  <div
-    ref={ref}
-    className={cn(
-      'relative flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
-      className
-    )}
-    onClick={() => onSelect?.(value)}
-    {...props}
-  >
-    {children}
+      {children}
+    </select>
+    <ChevronDown
+      className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
+      aria-hidden="true"
+    />
   </div>
 ));
-SelectItem.displayName = 'SelectItem';
+Select.displayName = 'Select';
 
-export { Select, SelectContent, SelectItem, SelectTrigger, SelectValue };
+export { Select };
+export default Select;

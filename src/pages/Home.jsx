@@ -1,556 +1,703 @@
-
-import React, { useState } from "react";
-import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import { Textarea } from "../components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
-import { Label } from "../components/ui/label";
+import React, { useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  Code2,
-  Upload,
-  Share,
-  Lock,
-  Globe,
-  EyeOff,
-  Clock,
-  Zap,
-  FileText,
-  Copy,
+  AlertCircle,
+  ArrowRight,
+  ArrowUpRight,
   Check,
-  Sparkles,
-  Palette
-} from "lucide-react";
-import { motion } from "framer-motion";
-import { useNavigate } from "react-router-dom";
-import { db, auth } from "../firebase";
-import { collection, addDoc, serverTimestamp, Timestamp, query, where, getDocs } from "firebase/firestore";
-import { hashPassword } from "../lib/passwords";
+  CheckCircle2,
+  Clipboard as ClipboardIcon,
+  Clock,
+  Copy,
+  EyeOff,
+  FileText,
+  Globe,
+  Info,
+  LayoutDashboard,
+  Link2,
+  Loader2,
+  Lock,
+  Paperclip,
+  RefreshCw,
+  SlidersHorizontal,
+  Users,
+  X,
+} from 'lucide-react';
+import { Button } from '../components/ui/button';
+import { Card } from '../components/ui/card';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { Select } from '../components/ui/select';
+import { LogoMark } from '../components/Logo';
+import { useAuth } from '../context/AuthContext';
+import { db } from '../firebase';
+import { addDoc, collection, getDocs, query, serverTimestamp, Timestamp, where } from 'firebase/firestore';
+import { hashPassword } from '../lib/passwords';
+import { LANGUAGES, detectLanguageFromFilename } from '../lib/languages';
+import { cn } from '../lib/utils';
 
-const languages = [
-  { value: "text", label: "Plain Text" },
-  { value: "javascript", label: "JavaScript" },
-  { value: "python", label: "Python" },
-  { value: "java", label: "Java" },
-  { value: "cpp", label: "C++" },
-  { value: "html", label: "HTML" },
-  { value: "css", label: "CSS" },
-  { value: "json", label: "JSON" },
-  { value: "xml", label: "XML" },
-  { value: "sql", label: "SQL" },
-  { value: "bash", label: "Bash" },
-  { value: "php", label: "PHP" },
-  { value: "ruby", label: "Ruby" },
-  { value: "go", label: "Go" },
-  { value: "rust", label: "Rust" },
-  { value: "typescript", label: "TypeScript" }
+/** Firestore documents are capped at 1 MiB; keep a safety margin for metadata. */
+const MAX_PASTE_BYTES = 900_000;
+
+const EXPIRY_OPTIONS = [
+  { value: '', label: 'Never' },
+  { value: '1h', label: '1 hour' },
+  { value: '1d', label: '1 day' },
+  { value: '7d', label: '7 days' },
+  { value: '30d', label: '30 days' },
 ];
 
-export default function Home({ theme = 'dark', user }) {
-  const [formData, setFormData] = useState({
-    title: "",
-    content: "",
-    language: "text",
-    visibility: "public",
-    password: "",
-    custom_url: "",
-    expires_at: ""
-  });
-  const [file, setFile] = useState(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [createdPaste, setCreatedPaste] = useState(null);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
+const EXPIRY_MS = {
+  '1h': 60 * 60 * 1000,
+  '1d': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateSessionCode(length = 6) {
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('');
+}
+
+function expiryFromKey(key) {
+  const ms = EXPIRY_MS[key];
+  return ms ? Timestamp.fromDate(new Date(Date.now() + ms)) : null;
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+}
+
+const INITIAL_FORM = {
+  title: '',
+  content: '',
+  language: 'text',
+  visibility: 'public',
+  password: '',
+  custom_url: '',
+  expires_in: '',
+};
+
+const FEATURES = [
+  {
+    title: 'CodeLab rooms',
+    description: 'Edit code together in real time with live cursors, chat and voice. Share a six-character code and start.',
+    to: '/codelab',
+    icon: Users,
+    cta: 'Open CodeLab',
+  },
+  {
+    title: 'Clipboard sync',
+    description: 'Send text from your laptop and pick it up on your phone with a short code. Nothing to install.',
+    to: '/clipboard',
+    icon: ClipboardIcon,
+    cta: 'Open Clipboard',
+  },
+  {
+    title: 'Your dashboard',
+    description: 'See every paste you have shared, follow view counts and remove links you no longer need.',
+    to: '/dashboard',
+    icon: LayoutDashboard,
+    cta: 'Open Dashboard',
+  },
+];
+
+export default function Home() {
+  const { user, isLocalGuest } = useAuth();
   const navigate = useNavigate();
 
-  const handleInputChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
-    setError("");
+  /** Firebase accounts (including anonymous guests) unlock all paste options. */
+  const canUseAdvanced = Boolean(user) && !isLocalGuest;
+
+  const [form, setForm] = useState(INITIAL_FORM);
+  const [attachedFile, setAttachedFile] = useState(null);
+  const [showOptions, setShowOptions] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [createdPaste, setCreatedPaste] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const [sessionCode, setSessionCode] = useState(() => generateSessionCode());
+  const formRef = useRef(null);
+
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+
+  const effectiveVisibility = canUseAdvanced ? form.visibility : 'public';
+  const activeOptionCount = useMemo(() => {
+    if (!canUseAdvanced) return form.password ? 1 : 0;
+    return (
+      (form.visibility === 'unlisted' ? 1 : 0) +
+      (form.expires_in ? 1 : 0) +
+      (form.password ? 1 : 0) +
+      (form.custom_url.trim() ? 1 : 0)
+    );
+  }, [canUseAdvanced, form]);
+
+  const updateField = (field, value) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    if (error) setError('');
   };
 
-  const handleFileChange = (e) => {
-    const selectedFile = e.target.files[0];
-    if (selectedFile && selectedFile.size <= 10 * 1024 * 1024) { // 10MB limit
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        setFormData(prev => ({ ...prev, content: event.target.result }));
-      };
-      reader.readAsText(selectedFile);
-      setFile(selectedFile);
-    } else {
-      setError("File size must be less than 10MB");
-    }
+  const handleSessionSubmit = (event) => {
+    event.preventDefault();
+    if (sessionCode.length !== 6) return;
+    navigate(`/codelab?room=${sessionCode}`);
   };
 
-  const calculateExpiry = (timeString) => {
-    if (!timeString) return null;
-    const regex = /^(\d+)([mhdM])$/;
-    const match = timeString.match(regex);
-    if (!match) {
-      setError("Invalid expiration format. Use e.g., 10m, 1h, 7d, 1M");
-      return null;
-    }
-    const value = parseInt(match[1]);
-    const unit = match[2];
-    const now = new Date();
-    switch (unit) {
-      case 'm': return Timestamp.fromDate(new Date(now.getTime() + value * 60 * 1000));
-      case 'h': return Timestamp.fromDate(new Date(now.getTime() + value * 60 * 60 * 1000));
-      case 'd': return Timestamp.fromDate(new Date(now.getTime() + value * 24 * 60 * 60 * 1000));
-      case 'M': return Timestamp.fromDate(new Date(now.getTime() + value * 30 * 24 * 60 * 60 * 1000));
-      default: return null;
-    }
+  const handleSessionCodeChange = (event) => {
+    setSessionCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6));
   };
 
-  const validateCustomUrl = async (customUrl) => {
-    if (!customUrl) return true;
-    const q = query(collection(db, "pastes"), where("custom_url", "==", customUrl));
-    const querySnapshot = await getDocs(q);
-    return querySnapshot.empty;
-  };
+  const handleFileChange = (event) => {
+    const selected = event.target.files?.[0];
+    event.target.value = '';
+    if (!selected) return;
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!formData.content.trim()) {
-      setError("Content is required");
+    if (selected.size > MAX_PASTE_BYTES) {
+      setError(
+        `“${selected.name}” is too large (${formatBytes(selected.size)}). Attach a file under ${formatBytes(MAX_PASTE_BYTES)}.`,
+      );
       return;
     }
-    if (formData.custom_url && !/^[a-zA-Z0-9_-]+$/.test(formData.custom_url)) {
-      setError("Custom URL can only contain letters, numbers, hyphens, or underscores");
+
+    const reader = new FileReader();
+    reader.onerror = () => setError('Could not read that file. Please try again.');
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      setForm((prev) => ({
+        ...prev,
+        content: text,
+        language: detectLanguageFromFilename(selected.name),
+        title: prev.title || selected.name,
+      }));
+      setAttachedFile({ name: selected.name, size: selected.size });
+      setError('');
+    };
+    reader.readAsText(selected);
+  };
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setError('');
+    setCopied(false);
+
+    const content = form.content;
+    if (!content.trim()) {
+      setError('Add some content before creating a paste.');
       return;
     }
-    if (!(await validateCustomUrl(formData.custom_url))) {
-      setError("Custom URL is already taken");
+    if (new TextEncoder().encode(content).length > MAX_PASTE_BYTES) {
+      setError(
+        `This paste is larger than ${formatBytes(MAX_PASTE_BYTES)}. Each paste is stored as one Firestore document, so trim it down first.`,
+      );
       return;
     }
-    if (!auth.currentUser && (formData.custom_url || formData.expires_at || formData.visibility === "unlisted")) {
-      setError("You must be logged in to set a custom URL, expiration date, or unlisted visibility");
+
+    const customUrl = canUseAdvanced ? form.custom_url.trim() : '';
+    if (customUrl && !/^[a-zA-Z0-9_-]{2,60}$/.test(customUrl)) {
+      setError('Custom links can use 2–60 letters, numbers, hyphens or underscores.');
       return;
     }
 
     setIsSubmitting(true);
-    setError("");
-
     try {
+      if (customUrl) {
+        const existing = await getDocs(
+          query(collection(db, 'pastes'), where('custom_url', '==', customUrl)),
+        );
+        if (!existing.empty) {
+          setError('That custom link is already taken. Try another one.');
+          return;
+        }
+      }
+
+      const expiresAt = canUseAdvanced ? expiryFromKey(form.expires_in) : null;
       const pasteData = {
-        title: formData.title || "Untitled Paste",
-        content: formData.content,
-        language: formData.language,
-        visibility: formData.visibility,
-        password_hash: await hashPassword(formData.password),
-        custom_url: auth.currentUser ? formData.custom_url || null : null,
-        expires_at: auth.currentUser ? calculateExpiry(formData.expires_at) : null,
+        title: form.title.trim() || 'Untitled paste',
+        content,
+        language: form.language,
+        visibility: canUseAdvanced ? form.visibility : 'public',
+        password_hash: form.password ? await hashPassword(form.password) : null,
+        custom_url: customUrl || null,
+        expires_at: expiresAt,
         created_date: serverTimestamp(),
-        created_by: auth.currentUser ? auth.currentUser.uid : "anonymous",
-        views: 0
+        created_by: canUseAdvanced ? user.uid : 'anonymous',
+        views: 0,
       };
 
-      const docRef = await addDoc(collection(db, "pastes"), pasteData);
+      const docRef = await addDoc(collection(db, 'pastes'), pasteData);
 
-      setCreatedPaste({ id: docRef.id, ...pasteData });
-
-      // Reset form
-      setFormData({
-        title: "",
-        content: "",
-        language: "text",
-        visibility: "public",
-        password: "",
-        custom_url: "",
-        expires_at: ""
+      setCreatedPaste({
+        id: docRef.id,
+        custom_url: pasteData.custom_url,
+        visibility: pasteData.visibility,
+        hasPassword: Boolean(pasteData.password_hash),
+        hasExpiry: Boolean(expiresAt),
       });
-      setFile(null);
-       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (error) {
-      console.error("Error creating paste:", error);
-      setError("Failed to create paste. Please try again.");
+      setForm(INITIAL_FORM);
+      setAttachedFile(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      console.error('Error creating paste:', err);
+      setError('Could not create the paste. Check your connection and try again.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const copyToClipboard = async (text) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const getPasteUrl = (paste) => {
-    return paste.custom_url 
-      ? `${window.location.origin}/view/${paste.custom_url}`
-      : `${window.location.origin}/view/${paste.id}`;
-  };
-
-  const getThemeClasses = () => {
-    switch (theme) {
-      case 'green':
-        return {
-          heroIcon: 'bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border border-emerald-500/30',
-          heroIconColor: 'text-emerald-600',
-          titleGradient: 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 bg-clip-text text-transparent',
-          sparkleColor: 'text-teal-500',
-          subtitleColor: 'text-gray-600',
-          paletteColor: 'text-emerald-500',
-          successBg: 'bg-green-50/80 border-green-200',
-          successTitle: 'text-green-700',
-          successText: 'text-gray-700',
-          successCode: 'bg-gray-100 text-teal-600',
-          successHover: 'text-green-600 hover:bg-green-100',
-          successButton: 'bg-green-500 hover:bg-green-600',
-          cardBg: 'bg-white/80 border-emerald-200/50 shadow-emerald-500/10',
-          cardBorder: 'border-emerald-100',
-          cardTitle: 'text-gray-900',
-          cardIcon: 'text-emerald-600',
-          labelColor: 'text-gray-700',
-          inputBg: 'bg-white/70 border-emerald-200 text-gray-900 placeholder-gray-500 focus:border-emerald-400 focus:ring-emerald-400/20',
-          selectBg: 'bg-white/70 border-emerald-200 text-gray-900',
-          selectContent: 'bg-white border-emerald-200',
-          selectItem: 'text-gray-900 hover:bg-emerald-50',
-          fileBg: 'bg-white/70 border-emerald-200 text-gray-900 file:bg-emerald-500 file:text-white file:border-0 file:rounded',
-          submitButton: 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 shadow-emerald-500/25',
-          errorText: 'text-red-600'
-        };
-      case 'orange':
-        return {
-          heroIcon: 'bg-gradient-to-r from-orange-500/20 to-pink-500/20 border border-orange-500/30',
-          heroIconColor: 'text-orange-600',
-          titleGradient: 'bg-gradient-to-r from-orange-600 via-pink-600 to-orange-600 bg-clip-text text-transparent',
-          sparkleColor: 'text-pink-500',
-          subtitleColor: 'text-gray-600',
-          paletteColor: 'text-orange-500',
-          successBg: 'bg-orange-50/80 border-orange-200',
-          successTitle: 'text-orange-700',
-          successText: 'text-gray-700',
-          successCode: 'bg-gray-100 text-orange-600',
-          successHover: 'text-orange-600 hover:bg-orange-100',
-          successButton: 'bg-orange-500 hover:bg-orange-600',
-          cardBg: 'bg-white/80 border-orange-200/50 shadow-orange-500/10',
-          cardBorder: 'border-orange-100',
-          cardTitle: 'text-gray-900',
-          cardIcon: 'text-orange-600',
-          labelColor: 'text-gray-700',
-          inputBg: 'bg-white/70 border-orange-200 text-gray-900 placeholder-gray-500 focus:border-orange-400 focus:ring-orange-400/20',
-          selectBg: 'bg-white/70 border-orange-200 text-gray-900',
-          selectContent: 'bg-white border-orange-200',
-          selectItem: 'text-gray-900 hover:bg-orange-50',
-          fileBg: 'bg-white/70 border-orange-200 text-gray-900 file:bg-orange-500 file:text-white file:border-0 file:rounded',
-          submitButton: 'bg-gradient-to-r from-orange-500 to-pink-500 hover:from-orange-600 hover:to-pink-600 shadow-orange-500/25',
-          errorText: 'text-red-600'
-        };
-      default: // dark
-        return {
-          heroIcon: 'bg-gradient-to-r from-purple-500/20 to-blue-500/20 border border-purple-500/30',
-          heroIconColor: 'text-purple-400',
-          titleGradient: 'bg-gradient-to-r from-purple-400 via-blue-400 to-purple-400 bg-clip-text text-transparent',
-          sparkleColor: 'text-blue-400',
-          subtitleColor: 'text-gray-400',
-          paletteColor: 'text-purple-400',
-          successBg: 'bg-green-500/10 border-green-500/30',
-          successTitle: 'text-green-400',
-          successText: 'text-gray-300',
-          successCode: 'bg-gray-800 text-blue-300',
-          successHover: 'text-green-400 hover:bg-green-500/20',
-          successButton: 'bg-green-500 hover:bg-green-600',
-          cardBg: 'bg-gray-800/50 border-gray-700/50',
-          cardBorder: 'border-gray-700/50',
-          cardTitle: 'text-white',
-          cardIcon: 'text-purple-400',
-          labelColor: 'text-gray-300',
-          inputBg: 'bg-gray-900/50 border-gray-600 text-white placeholder-gray-400 focus:border-purple-400 focus:ring-purple-400/20',
-          selectBg: 'bg-gray-900/50 border-gray-600 text-white',
-          selectContent: 'bg-gray-800 border-gray-600',
-          selectItem: 'text-white hover:bg-gray-700',
-          fileBg: 'bg-gray-900/50 border-gray-600 text-white file:bg-purple-500 file:text-white file:border-0 file:rounded',
-          submitButton: 'bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 shadow-purple-500/25',
-          errorText: 'text-red-400'
-        };
+  const handleKeyDown = (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      formRef.current?.requestSubmit();
     }
   };
 
-  const themeClasses = getThemeClasses();
+  const pasteUrl = createdPaste
+    ? `${window.location.origin}/view/${createdPaste.custom_url || createdPaste.id}`
+    : '';
+
+  const copyLink = async () => {
+    if (!pasteUrl) return;
+    try {
+      await navigator.clipboard.writeText(pasteUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setError('Could not copy automatically — select the link and copy it.');
+    }
+  };
 
   return (
-    <div className="min-h-screen p-4 md:p-8">
-      <div className="max-w-4xl mx-auto">
-        {/* Hero Section */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="text-center mb-12"
-        >
-          <div className="inline-flex items-center space-x-3 mb-6">
-            <div className={`p-3 rounded-2xl ${themeClasses.heroIcon}`}>
-              <Zap className={`w-8 h-8 ${themeClasses.heroIconColor}`} />
-            </div>
-            <h1 className={`text-4xl md:text-6xl font-bold ${themeClasses.titleGradient}`}>
-              PasteJet
+    <div className="flex flex-col">
+      {/* Hero */}
+      <section className="relative overflow-hidden border-b border-border">
+        <div aria-hidden="true" className="bg-grid mask-fade-b pointer-events-none absolute inset-0 opacity-60" />
+        <div className="relative mx-auto w-full max-w-6xl px-4 pb-12 pt-14 sm:px-6 sm:pb-16 sm:pt-20">
+          <div className="mx-auto max-w-3xl text-center">
+            <h1 className="text-balance text-[38px] font-semibold leading-[1.04] tracking-tight text-text sm:text-6xl">
+              Collaborate, <span className="font-display text-[1.08em] font-normal italic">Create</span> and Share
             </h1>
-            <Sparkles className={`w-6 h-6 ${themeClasses.sparkleColor} animate-pulse`} />
-          </div>
-          <p className={`text-lg md:text-xl mb-8 ${themeClasses.subtitleColor}`}>
-            Share code, sync clipboard, collaborate in real-time
-          </p>
-          <div className="flex justify-center space-x-2 mb-8">
-            <Palette className={`w-5 h-5 ${themeClasses.paletteColor}`} />
-            <span className={`text-sm ${themeClasses.subtitleColor}`}>
-              Beautiful • Fast • Secure • Collaborative
-            </span>
-          </div>
-          {!auth.currentUser && (
-            <div className={`mx-auto max-w-md p-4 rounded-lg ${theme === 'dark'
-                ? 'bg-yellow-500/10 border border-yellow-500/30'
-                : 'bg-blue-50 border border-blue-200'
-              }`}>
-              <p className={`text-sm ${theme === 'dark' ? 'text-yellow-300' : 'text-blue-700'
-                }`}>
-                💡 <strong>Anonymous Mode:</strong> You can create public pastes without login!
-                Login is required for private pastes, custom URLs, or to track your paste history.
-              </p>
-            </div>
-          )}
-        </motion.div>
+            <p className="mx-auto mt-5 max-w-2xl text-balance text-[15px] leading-relaxed text-muted sm:text-[17px]">
+              An online platform for real-time code editing, file sharing and clipboard sync — designed for seamless collaboration.
+            </p>
 
-        {/* Error Message */}
-        {error && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="mb-8"
-          >
-            <Card className={`border-2 backdrop-blur-sm bg-red-50/80 border-red-200`}>
-              <CardContent className="p-6">
-                <p className={themeClasses.errorText}>{error}</p>
-              </CardContent>
-            </Card>
-          </motion.div>
-        )}
-
-        {/* Success Message */}
-        {createdPaste && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="mb-8"
-          >
-            <Card className={`border-2 backdrop-blur-sm ${themeClasses.successBg}`}>
-              <CardContent className="p-6 pt-6">
-                <div className="flex flex-col md:flex-row md:items-center justify-between space-y-4 md:space-y-0">
-                  <div className="flex-1">
-                    <h3 className={`font-semibold mb-2 ${themeClasses.successTitle}`}>
-                      🎉 Paste Created Successfully!
-                    </h3>
-                    <p className={`text-sm mb-3 ${themeClasses.successText}`}>
-                      Your paste is ready to share with the world
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 max-w-full">
-                      <code className={`px-3 py-1 rounded text-sm break-all overflow-auto ${themeClasses.successCode}`}>
-                        {getPasteUrl(createdPaste)}
-                      </code>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => copyToClipboard(getPasteUrl(createdPaste))}
-                        className={themeClasses.successHover}
-                      >
-                        {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <Button
-                      onClick={() => navigate(`/view/${createdPaste.custom_url || createdPaste.id}`)}
-                      className={`${themeClasses.successButton} text-white shadow-lg w-full md:w-auto`}
-                    >
-                      View Paste
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </motion.div>
-        )}
-
-        {/* Main Form */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-        >
-          <Card className={`border-2 backdrop-blur-md shadow-2xl ${themeClasses.cardBg}`}>
-            <CardHeader className={`border-b ${themeClasses.cardBorder}`}>
-              <CardTitle className={`flex items-center space-x-2 ${themeClasses.cardTitle}`}>
-                <Code2 className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-                <span>Create New Paste</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-6 p-6">
-              <form onSubmit={handleSubmit} className="space-y-6">
-                {/* Title */}
-                <div className="space-y-2">
-                  <Label htmlFor="title" className={themeClasses.labelColor}>
-                    Title (optional)
-                  </Label>
-                  <Input
-                    id="title"
-                    value={formData.title}
-                    onChange={(e) => handleInputChange("title", e.target.value)}
-                    placeholder="Enter a title for your paste"
-                    className={`transition-all duration-200 ${themeClasses.inputBg}`}
+            <div className="mx-auto mt-8 w-full max-w-md text-left sm:mt-9">
+              <label
+                htmlFor="session-code"
+                className="mb-2 block text-center font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-subtle"
+              >
+                Start a new session
+              </label>
+              <form onSubmit={handleSessionSubmit} className="flex items-stretch gap-2">
+                <div className="relative min-w-0 flex-1">
+                  <Users
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
+                    aria-hidden="true"
                   />
-                </div>
-
-                {/* Content */}
-                <div className="space-y-2">
-                  <Label htmlFor="content" className={themeClasses.labelColor}>
-                    Content *
-                  </Label>
-                  <Textarea
-                    id="content"
-                    value={formData.content}
-                    onChange={(e) => handleInputChange("content", e.target.value)}
-                    placeholder="Paste your code or text here..."
-                    rows={12}
-                    className={`font-mono transition-all duration-200 ${themeClasses.inputBg}`}
-                    required
+                  <input
+                    id="session-code"
+                    value={sessionCode}
+                    onChange={handleSessionCodeChange}
+                    maxLength={6}
+                    spellCheck={false}
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    aria-label="Session code"
+                    className="h-11 w-full rounded-lg border border-border bg-surface pl-9 pr-10 font-mono text-[15px] font-medium uppercase tracking-[0.22em] text-text shadow-sm transition-colors placeholder:text-subtle focus:border-accent/70 focus:outline-none focus:ring-2 focus:ring-accent/20"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setSessionCode(generateSessionCode())}
+                    title="Generate a new code"
+                    aria-label="Generate a new session code"
+                    className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-subtle transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
                 </div>
-
-                {/* Language and Options Row */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label className={themeClasses.labelColor}>
-                      Language
-                    </Label>
-                    <Select value={formData.language} onValueChange={(value) => handleInputChange("language", value)}>
-                      <SelectTrigger className={themeClasses.selectBg}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className={themeClasses.selectContent}>
-                        {languages.map((lang) => (
-                          <SelectItem
-                            key={lang.value}
-                            value={lang.value}
-                            className={themeClasses.selectItem}
-                          >
-                            {lang.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label className={themeClasses.labelColor}>
-                      Visibility
-                    </Label>
-                    <Select value={formData.visibility} onValueChange={(value) => handleInputChange("visibility", value)}>
-                      <SelectTrigger className={themeClasses.selectBg}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className={themeClasses.selectContent}>
-                        <SelectItem value="public" className={themeClasses.selectItem}>
-                          <div className="flex items-center space-x-2">
-                            <Globe className="w-4 h-4" />
-                            <span>Public</span>
-                          </div>
-                        </SelectItem>
-                        <SelectItem value="unlisted" className={themeClasses.selectItem} disabled={!auth.currentUser}>
-                          <div className="flex items-center space-x-2">
-                            <EyeOff className="w-4 h-4" />
-                            <span>Unlisted (Login Required)</span>
-                          </div>
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                {/* Advanced Options */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="expires_at" className={`flex items-center space-x-2 ${themeClasses.labelColor}`}>
-                      <Clock className="w-4 h-4" />
-                      <span>Expire After (Login Required)</span>
-                    </Label>
-                    <Input
-                      id="expires_at"
-                      value={formData.expires_at}
-                      onChange={(e) => handleInputChange("expires_at", e.target.value)}
-                      placeholder="e.g., 10m, 1h, 7d, 1M"
-                      className={themeClasses.inputBg}
-                      disabled={!auth.currentUser}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label htmlFor="password" className={`flex items-center space-x-2 ${themeClasses.labelColor}`}>
-                      <Lock className="w-4 h-4" />
-                      <span>Password (optional)</span>
-                    </Label>
-                    <Input
-                      id="password"
-                      type="password"
-                      value={formData.password}
-                      onChange={(e) => handleInputChange("password", e.target.value)}
-                      placeholder="Protect with password"
-                      className={themeClasses.inputBg}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="custom_url" className={themeClasses.labelColor}>
-                      Custom URL (Login Required)
-                    </Label>
-                    <Input
-                      id="custom_url"
-                      value={formData.custom_url}
-                      onChange={(e) => handleInputChange("custom_url", e.target.value)}
-                      placeholder="my-custom-paste"
-                      className={themeClasses.inputBg}
-                      disabled={!auth.currentUser}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label htmlFor="file" className={`flex items-center space-x-2 ${themeClasses.labelColor}`}>
-                      <FileText className="w-4 h-4" />
-                      <span>Attach File (optional)</span>
-                    </Label>
-                    <Input
-                      id="file"
-                      type="file"
-                      onChange={handleFileChange}
-                      className={themeClasses.fileBg}
-                    />
-                  </div>
-                </div>
-
-                {/* Submit Button */}
-                <Button
-                  type="submit"
-                  disabled={isSubmitting || !formData.content.trim()}
-                  className={`w-full font-semibold py-3 text-white shadow-xl transition-all duration-300 ${themeClasses.submitButton}`}
-                >
-                  {isSubmitting ? (
-                    <div className="flex items-center space-x-2">
-                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                      <span>Creating Paste...</span>
-                    </div>
-                  ) : (
-                    <div className="flex items-center space-x-2">
-                      <Share className="w-4 h-4" />
-                      <span>Create Paste</span>
-                      <Sparkles className="w-4 h-4" />
-                    </div>
-                  )}
+                <Button type="submit" size="lg" className="h-11 px-6" disabled={sessionCode.length !== 6}>
+                  Go
                 </Button>
               </form>
-            </CardContent>
+              <p className="mt-2.5 text-center text-[12.5px] leading-relaxed text-subtle">
+                Opens a live CodeLab room with this code. Share it with anyone to edit together.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Paste composer */}
+      <section className="mx-auto w-full max-w-3xl px-4 py-10 sm:px-6 sm:py-12">
+        {createdPaste && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-5 animate-fade-up rounded-xl border border-success/30 bg-success/10 p-4 sm:p-5"
+          >
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-2 text-sm font-semibold text-text">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+                  Paste created
+                </p>
+                <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                  {createdPaste.visibility === 'unlisted'
+                    ? 'Only people with this link can open it.'
+                    : 'Anyone with this link can open it.'}
+                  {createdPaste.hasPassword ? ' The password is required to read it.' : ''}
+                  {createdPaste.hasExpiry ? ' It expires automatically.' : ''}
+                </p>
+                <div className="mt-2.5 flex items-center gap-1.5">
+                  <code className="min-w-0 flex-1 truncate rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-[12.5px] text-text">
+                    {pasteUrl}
+                  </code>
+                  <Button variant="secondary" size="sm" onClick={copyLink} aria-label="Copy paste link">
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {copied ? 'Copied' : 'Copy'}
+                  </Button>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                className="shrink-0 self-start sm:self-center"
+                onClick={() => navigate(`/view/${createdPaste.custom_url || createdPaste.id}`)}
+              >
+                Open paste
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {isLocalGuest && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-3 text-[13px] leading-relaxed text-text">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>
+              You are browsing as a local guest. Pastes you create here are public and will not appear in a dashboard.{' '}
+              <Link to="/login" className="font-medium text-accent underline underline-offset-4">
+                Sign in
+              </Link>{' '}
+              to keep a history.
+            </span>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 flex items-start gap-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-3 text-[13px] leading-relaxed text-danger"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">{error}</span>
+          </div>
+        )}
+
+        <form ref={formRef} onSubmit={handleSubmit} noValidate>
+          <Card className="overflow-hidden shadow-xl shadow-black/[0.05]">
+            {/* Title + language */}
+            <div className="flex flex-col gap-3 border-b border-border bg-surface-2/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <FileText className="h-4 w-4 shrink-0 text-subtle" aria-hidden="true" />
+                <input
+                  id="title"
+                  value={form.title}
+                  onChange={(event) => updateField('title', event.target.value)}
+                  placeholder="Untitled paste"
+                  aria-label="Paste title"
+                  maxLength={120}
+                  className="min-w-0 flex-1 bg-transparent text-[15px] font-medium text-text placeholder:text-subtle focus:outline-none"
+                />
+              </div>
+              <Select
+                aria-label="Language"
+                value={form.language}
+                onChange={(event) => updateField('language', event.target.value)}
+                containerClassName="w-full sm:w-[150px]"
+                className="h-8 bg-surface text-[12.5px] font-medium"
+              >
+                {LANGUAGES.map((language) => (
+                  <option key={language.value} value={language.value}>
+                    {language.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            {/* Content */}
+            <label htmlFor="content" className="sr-only">
+              Paste content
+            </label>
+            <textarea
+              id="content"
+              value={form.content}
+              onChange={(event) => updateField('content', event.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Paste code, text or logs here…"
+              spellCheck={false}
+              rows={12}
+              className="block min-h-[240px] w-full resize-y bg-transparent px-4 py-4 font-mono text-[13.5px] leading-relaxed text-text placeholder:text-subtle focus:outline-none sm:min-h-[300px] sm:px-5"
+            />
+
+            {/* Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3 sm:px-5">
+              <div className="flex flex-wrap items-center gap-1">
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text focus-within:ring-2 focus-within:ring-accent/60">
+                  <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                  Attach file
+                  <input
+                    type="file"
+                    className="sr-only"
+                    onChange={handleFileChange}
+                    accept=".txt,.log,.md,.markdown,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.cc,.cs,.go,.rs,.rb,.php,.kt,.swift,.html,.htm,.css,.json,.xml,.yml,.yaml,.sql,.sh,.diff,.patch"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setShowOptions((open) => !open)}
+                  aria-expanded={showOptions}
+                  className={cn(
+                    'inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                    showOptions ? 'bg-surface-2 text-text' : 'text-muted hover:bg-surface-2 hover:text-text',
+                  )}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  Options
+                  {activeOptionCount > 0 && (
+                    <span className="rounded bg-accent/15 px-1.5 text-[11px] font-semibold leading-5 text-accent">
+                      {activeOptionCount}
+                    </span>
+                  )}
+                </button>
+
+                {attachedFile && (
+                  <span className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-surface-2 pl-2.5 pr-1 text-[12.5px] text-muted">
+                    <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{attachedFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedFile(null)}
+                      aria-label={`Remove ${attachedFile.name}`}
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-subtle hover:bg-surface-3 hover:text-text"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3">
+                <span className="hidden font-mono text-[11px] text-subtle sm:inline">
+                  {isMac ? '⌘' : 'Ctrl'}+Enter
+                </span>
+                <Button type="submit" disabled={isSubmitting || !form.content.trim()}>
+                  {isSubmitting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {isSubmitting ? 'Creating…' : 'Create paste'}
+                </Button>
+              </div>
+            </div>
+
+            {/* Options */}
+            {showOptions && (
+              <div className="grid gap-4 border-t border-border bg-surface-2/30 px-4 py-4 sm:grid-cols-2 sm:px-5 sm:py-5">
+                <div className="space-y-1.5">
+                  <Label id="visibility-label">Visibility</Label>
+                  <div
+                    role="group"
+                    aria-labelledby="visibility-label"
+                    className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-surface-2/60 p-1"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={effectiveVisibility === 'public'}
+                      onClick={() => updateField('visibility', 'public')}
+                      className={cn(
+                        'inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                        effectiveVisibility === 'public'
+                          ? 'bg-surface text-text shadow-sm'
+                          : 'text-muted hover:text-text',
+                      )}
+                    >
+                      <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                      Public
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canUseAdvanced}
+                      aria-pressed={effectiveVisibility === 'unlisted'}
+                      onClick={() => updateField('visibility', 'unlisted')}
+                      title={canUseAdvanced ? 'Only people with the link can find it' : 'Sign in to use unlisted links'}
+                      className={cn(
+                        'inline-flex h-8 items-center justify-center gap-1.5 rounded-md text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:cursor-not-allowed disabled:opacity-50',
+                        effectiveVisibility === 'unlisted'
+                          ? 'bg-surface text-text shadow-sm'
+                          : 'text-muted hover:text-text',
+                      )}
+                    >
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      Unlisted
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="expires_in" className="flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                    Expires
+                  </Label>
+                  <Select
+                    id="expires_in"
+                    value={canUseAdvanced ? form.expires_in : ''}
+                    onChange={(event) => updateField('expires_in', event.target.value)}
+                    disabled={!canUseAdvanced}
+                    title={canUseAdvanced ? undefined : 'Sign in to set an expiry'}
+                  >
+                    {EXPIRY_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="password" className="flex items-center gap-1.5">
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    Password <span className="font-normal text-subtle">optional</span>
+                  </Label>
+                  <Input
+                    id="password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={form.password}
+                    onChange={(event) => updateField('password', event.target.value)}
+                    placeholder="Leave empty for no password"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="custom_url" className="flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Custom link <span className="font-normal text-subtle">optional</span>
+                  </Label>
+                  <div className="flex items-center overflow-hidden rounded-lg border border-border bg-surface-2/60 transition-colors focus-within:border-accent/70 focus-within:ring-2 focus-within:ring-accent/20">
+                    <span className="pl-3 font-mono text-[12px] text-subtle">/view/</span>
+                    <input
+                      id="custom_url"
+                      value={canUseAdvanced ? form.custom_url : ''}
+                      onChange={(event) => updateField('custom_url', event.target.value)}
+                      placeholder="my-snippet"
+                      disabled={!canUseAdvanced}
+                      title={canUseAdvanced ? undefined : 'Sign in to set a custom link'}
+                      maxLength={60}
+                      className="h-10 min-w-0 flex-1 bg-transparent px-1.5 pr-3 font-mono text-[13px] text-text placeholder:text-subtle focus:outline-none disabled:cursor-not-allowed"
+                    />
+                  </div>
+                </div>
+
+                {!canUseAdvanced && (
+                  <p className="flex items-start gap-2 text-[12.5px] leading-relaxed text-muted sm:col-span-2">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden="true" />
+                    <span>
+                      {isLocalGuest
+                        ? 'Local guest sessions can only create public pastes. '
+                        : 'Unlisted links, expiry and custom links are available to signed-in people. '}
+                      <Link
+                        to="/login"
+                        state={{ from: '/' }}
+                        className="font-medium text-accent underline underline-offset-4"
+                      >
+                        Sign in
+                      </Link>{' '}
+                      or continue as a guest to unlock them.
+                    </span>
+                  </p>
+                )}
+              </div>
+            )}
           </Card>
-        </motion.div>
-      </div>
+        </form>
+
+        {!showOptions && (
+          <p className="mt-3 text-center text-[12.5px] text-subtle">
+            {canUseAdvanced
+              ? 'Add a password, expiry or custom link from Options.'
+              : 'Pasting without an account creates a public paste. Open Options to see what needs a sign-in.'}
+          </p>
+        )}
+      </section>
+
+      {/* Feature strip */}
+      <section className="border-t border-border bg-surface/40">
+        <div className="mx-auto w-full max-w-6xl px-4 py-12 sm:px-6 sm:py-14">
+          <div className="grid gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-3">
+            {FEATURES.map((feature) => (
+              <Link
+                key={feature.to}
+                to={feature.to}
+                className="group flex flex-col bg-surface p-5 transition-colors hover:bg-surface-2/60 sm:p-6"
+              >
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-surface-2 text-accent">
+                  <feature.icon className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <h2 className="mt-4 text-[15px] font-semibold tracking-tight text-text">{feature.title}</h2>
+                <p className="mt-1.5 flex-1 text-[13.5px] leading-relaxed text-muted">{feature.description}</p>
+                <span className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-text">
+                  {feature.cta}
+                  <ArrowRight
+                    className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Footer */}
+      <footer className="border-t border-border">
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-[12.5px] text-subtle sm:flex-row sm:px-6">
+          <div className="flex items-center gap-2">
+            <LogoMark className="h-5 w-5" />
+            <span>PasteJet — paste, share and collaborate.</span>
+          </div>
+          <nav aria-label="Footer" className="flex items-center gap-5">
+            <Link to="/codelab" className="transition-colors hover:text-text">
+              CodeLab
+            </Link>
+            <Link to="/clipboard" className="transition-colors hover:text-text">
+              Clipboard
+            </Link>
+            <Link to="/dashboard" className="transition-colors hover:text-text">
+              Dashboard
+            </Link>
+            {!user && (
+              <Link to="/login" className="transition-colors hover:text-text">
+                Sign in
+              </Link>
+            )}
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }
