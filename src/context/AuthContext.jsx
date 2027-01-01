@@ -30,6 +30,7 @@ export function AuthProvider({ children }) {
   const [initializing, setInitializing] = useState(Boolean(auth));
   const [authError, setAuthError] = useState(null);
   const [redirectError, setRedirectError] = useState(null);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     if (!auth) {
@@ -130,6 +131,15 @@ export function AuthProvider({ children }) {
 
   const clearRedirectError = useCallback(() => setRedirectError(null), []);
 
+  /**
+   * Re-reads the current Firebase user after profile changes (for example
+   * `updateProfile`) so consumers re-render with the new display name.
+   */
+  const refreshUser = useCallback(() => {
+    if (auth?.currentUser) setFirebaseUser(auth.currentUser);
+    setRevision((value) => value + 1);
+  }, []);
+
   const user = firebaseUser ?? localGuest;
   const isGuest = isGuestUser(user);
 
@@ -147,9 +157,23 @@ export function AuthProvider({ children }) {
       signIn,
       continueAsGuest,
       signOut,
+      refreshUser,
       clearRedirectError,
     }),
-    [user, firebaseUser, initializing, authError, redirectError, isGuest, signIn, continueAsGuest, signOut, clearRedirectError],
+    [
+      user,
+      firebaseUser,
+      initializing,
+      authError,
+      redirectError,
+      isGuest,
+      revision,
+      signIn,
+      continueAsGuest,
+      signOut,
+      refreshUser,
+      clearRedirectError,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
