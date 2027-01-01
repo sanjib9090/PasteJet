@@ -7,5 +7,5 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['lucide-react'],
   },
-  envPrefix: ["REACT_APP_"],
+  envPrefix: ["REACT_APP_", "VITE_"],
 });
