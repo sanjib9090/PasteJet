@@ -1,150 +1,142 @@
-import React from "react";
-import { motion } from "framer-motion";
-import { Card, CardHeader, CardTitle, CardContent } from "../../components/ui/card";
-import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
-import { Badge } from "../../components/ui/badge";
-import { Zap, Coffee, Plus, ExternalLink, Share, Check, Code2 } from "lucide-react";
+import React, { useState } from 'react';
+import { AlertCircle, Check, Copy, Link2, Loader2, Lock, RefreshCw } from 'lucide-react';
+import { Card } from '../../components/ui/card';
+import { Badge } from '../../components/ui/badge';
+import { Button } from '../../components/ui/button';
+import { formatDate } from '../../lib/dates';
+import { getCodeLabLanguageLabel, getRoomCreatedAt, getRoomName, isRoomPrivate } from '../../lib/codelab';
 
 export default function ActiveRooms({
   rooms,
-  isLoadingRooms,
-  setShowCreateForm,
-  handleJoinRoom,
-  copyRoomUrl,
+  loading,
+  error,
+  onRetry,
+  onJoin,
+  onCopyCode,
+  onCopyLink,
   copied,
-  roomPassword,
-  setRoomPassword,
-  theme,
-  themeClasses,
-  languages,
-  getLanguageColor
+  currentEmail,
 }) {
+  const [joiningId, setJoiningId] = useState('');
+
+  const handleJoin = async (roomId) => {
+    if (joiningId) return;
+    setJoiningId(roomId);
+    try {
+      await onJoin(roomId);
+    } finally {
+      setJoiningId('');
+    }
+  };
+
+  const countLabel = rooms.length === 1 ? '1 room' : `${rooms.length} rooms`;
+
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.3 }}
-    >
-      <Card className={`backdrop-blur-md border-2 ${themeClasses.cardBg}`}>
-        <CardHeader>
-          <CardTitle className={`flex items-center gap-2 ${themeClasses.cardTitle}`}>
-            <Zap className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-            <span>Active Rooms ({rooms.length})</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-4 sm:p-6">
-          {isLoadingRooms ? (
-            <div className="text-center py-12">
-              <div className={`animate-spin rounded-full h-8 w-8 border-b-2 ${themeClasses.spinnerColor} mx-auto mb-4`}></div>
-              <p className={`text-sm ${themeClasses.subtitleColor}`}>Loading rooms...</p>
-            </div>
-          ) : rooms.length === 0 ? (
-            <div className="text-center py-12">
-              <Coffee className={`w-12 sm:w-16 h-12 sm:h-16 mx-auto mb-4 ${themeClasses.subtitleColor}`} />
-              <h3 className={`text-lg sm:text-xl font-semibold mb-2 ${themeClasses.cardTitle}`}>
-                No Active Rooms
-              </h3>
-              <p className={`mb-6 text-sm ${themeClasses.subtitleColor}`}>
-                Be the first to create a collaborative coding room!
-              </p>
-              <Button
-                onClick={() => setShowCreateForm(true)}
-                className={`px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg`}
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4 sm:px-6">
+        <div>
+          <h2 className="text-sm font-semibold tracking-tight text-text">Your rooms</h2>
+          <p className="text-[12px] text-muted">Rooms you own or joined, newest first.</p>
+        </div>
+        {!loading && !error && rooms.length > 0 && (
+          <span className="text-[12px] text-muted">{countLabel}</span>
+        )}
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 px-5 py-10 text-[13px] text-muted sm:px-6">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Loading your rooms
+        </div>
+      ) : error ? (
+        <div className="px-5 py-8 sm:px-6">
+          <div className="flex flex-col items-start gap-3 rounded-lg border border-danger/25 bg-danger/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p role="alert" className="flex items-start gap-1.5 text-[13px] text-danger">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {error}
+            </p>
+            <Button variant="secondary" size="sm" onClick={onRetry} className="shrink-0">
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry
+            </Button>
+          </div>
+        </div>
+      ) : rooms.length === 0 ? (
+        <div className="px-5 py-10 text-center sm:px-6">
+          <p className="text-[13px] font-medium text-text">No rooms yet</p>
+          <p className="mt-1 text-[13px] text-muted">Create one or join with a code above.</p>
+        </div>
+      ) : (
+        <ul className="divide-y divide-border">
+          {rooms.map((room) => {
+            const roomId = room.room_id;
+            const isOwner = room.created_by === currentEmail;
+            const isPrivate = isRoomPrivate(room);
+            const created = formatDate(getRoomCreatedAt(room));
+            const codeCopied = copied === `code:${roomId}`;
+            const linkCopied = copied === `link:${roomId}`;
+            const joining = joiningId === roomId;
+
+            return (
+              <li
+                key={roomId}
+                className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6"
               >
-                <Plus className="w-4 h-4 mr-2" />
-                Create First Room
-              </Button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-              {rooms.map((room) => (
-                <motion.div
-                  key={room.id}
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  whileHover={{ scale: 1.02 }}
-                  className={`border-2 rounded-xl p-4 sm:p-6 transition-all duration-300 ${theme === 'dark'
-                    ? 'border-gray-700 hover:border-purple-500/50 bg-gray-900/30 hover:shadow-lg hover:shadow-purple-500/20'
-                    : theme === 'green'
-                      ? 'border-emerald-200 hover:border-emerald-400/50 bg-gradient-to-br from-white/50 to-emerald-50/30 hover:shadow-lg hover:shadow-emerald-500/20'
-                      : 'border-orange-200 hover:border-orange-400/50 bg-gradient-to-br from-white/50 to-orange-50/30 hover:shadow-lg hover:shadow-orange-500/20'
-                    }`}
-                >
-                  <div className="flex items-start justify-between mb-4">
-                    <div>
-                      <h3 className={`font-semibold mb-2 text-sm sm:text-base ${themeClasses.cardTitle}`}>
-                        {room.room_name}
-                      </h3>
-                      <div className="flex flex-wrap items-center gap-2 mb-3">
-                        <Badge
-                          variant="outline"
-                          className={`text-xs border-2 ${getLanguageColor(room.language)}`}
-                        >
-                          {languages.find(l => l.value === room.language)?.label || room.language}
-                        </Badge>
-                        <div className={`flex items-center gap-1 text-xs px-2 py-1 rounded-full ${theme === 'dark' ? 'bg-green-500/20 text-green-400' : 'bg-emerald-100 text-emerald-700'
-                          }`}>
-                          <div className={`w-1.5 h-1.5 rounded-full animate-pulse ${theme === 'dark' ? 'bg-green-400' : 'bg-emerald-500'
-                            }`}></div>
-                          <span>Live</span>
-                        </div>
-                        {room.isPrivate && (
-                          <Badge variant="outline" className="text-xs border-2 text-yellow-400">
-                            Private
-                          </Badge>
-                        )}
-                      </div>
-                    </div>
-                    <Code2 className={`w-5 h-5 ${themeClasses.cardIcon}`} />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-medium text-text">{getRoomName(room)}</p>
+                    <Badge variant="secondary">{getCodeLabLanguageLabel(room.language)}</Badge>
+                    {isPrivate && (
+                      <Badge variant="warning">
+                        <Lock className="h-3 w-3" aria-hidden="true" />
+                        Private
+                      </Badge>
+                    )}
+                    {isOwner && <Badge variant="outline">Owner</Badge>}
                   </div>
-                  <div className={`text-xs sm:text-sm mb-4 space-y-1 ${themeClasses.subtitleColor}`}>
-                    <p>
-                      Room ID: <span className={`font-mono font-bold ${theme === 'dark' ? 'text-purple-300' : theme === 'green' ? 'text-emerald-700' : 'text-orange-700'
-                        }`}>{room.room_id}</span>
-                    </p>
-                    <p>Created {new Date(room.created_date).toLocaleString()}</p>
-                    <p>By {room.created_by}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
+                    <span className="font-mono tracking-[0.16em]">{roomId}</span>
+                    {created && <span>Created {created}</span>}
                   </div>
-                  {room.isPrivate && (
-                    <div className="mb-4">
-                      <Input
-                        type="password"
-                        value={roomPassword}
-                        onChange={(e) => setRoomPassword(e.target.value)}
-                        placeholder="Enter room password"
-                        className={`text-sm ${themeClasses.inputBg}`}
-                      />
-                    </div>
-                  )}
-                  <div className="flex gap-2">
-                    <Button
-                      onClick={() => handleJoinRoom(room)}
-                      disabled={room.isPrivate && !roomPassword}
-                      className={`flex-1 px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg`}
-                    >
-                      <ExternalLink className="w-4 h-4 mr-2" />
-                      Join Room
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => copyRoomUrl(room.room_id)}
-                      className={`px-3 py-1 ${themeClasses.outlineButton}`}
-                    >
-                      {copied[`url_${room.room_id}`] ? (
-                        <Check className="w-4 h-4" />
-                      ) : (
-                        <Share className="w-4 h-4" />
-                      )}
-                    </Button>
-                  </div>
-                </motion.div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </motion.div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button size="sm" onClick={() => handleJoin(roomId)} disabled={Boolean(joiningId)}>
+                    {joining && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                    Join
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="icon-sm"
+                    onClick={() => onCopyCode(roomId)}
+                    aria-label={codeCopied ? 'Room code copied' : 'Copy room code'}
+                    title="Copy room code"
+                  >
+                    {codeCopied ? (
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="icon-sm"
+                    onClick={() => onCopyLink(roomId)}
+                    aria-label={linkCopied ? 'Room link copied' : 'Copy room link'}
+                    title="Copy room link"
+                  >
+                    {linkCopied ? (
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                    ) : (
+                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
   );
 }

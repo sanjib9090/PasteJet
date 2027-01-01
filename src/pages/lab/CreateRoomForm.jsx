@@ -1,176 +1,149 @@
-import React from "react";
-import { motion } from "framer-motion";
-import { Card, CardHeader, CardTitle, CardContent } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
-import { Button } from "../../components/ui/button";
-import { Label } from "../../components/ui/label";
-import { Plus, ChevronLeft, ChevronRight } from "lucide-react";
+import React, { useId, useState } from 'react';
+import { AlertCircle, Loader2, Plus } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { Input } from '../../components/ui/input';
+import { Label } from '../../components/ui/label';
+import { Button } from '../../components/ui/button';
+import { Select } from '../../components/ui/select';
+import { CODELAB_LANGUAGES, DEFAULT_CODELAB_LANGUAGE } from '../../lib/codelab';
 
-export default function CreateRoomForm({
-  showCreateForm,
-  setShowCreateForm,
-  newRoomName,
-  setNewRoomName,
-  newRoomLanguage,
-  setNewRoomLanguage,
-  roomSettings,
-  setRoomSettings,
-  roomPassword,
-  setRoomPassword,
-  isSubmitting,
-  handleCreateRoom,
-  theme,
-  themeClasses,
-  languages,
-  languageSliderRef,
-  scrollLanguageSlider,
-  getLanguageColor
-}) {
+export default function CreateRoomForm({ onCreate }) {
+  const nameId = useId();
+  const languageId = useId();
+  const privateId = useId();
+  const passwordId = useId();
+
+  const [name, setName] = useState('');
+  const [language, setLanguage] = useState(DEFAULT_CODELAB_LANGUAGE);
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError('Give the room a name.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    try {
+      await onCreate({
+        name: trimmedName,
+        language,
+        isPrivate,
+        password: isPrivate ? password : '',
+      });
+    } catch (createError) {
+      setError(createError?.message || 'Could not create the room. Try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
-    <motion.div
-      initial={{ opacity: 0, x: -20 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ delay: 0.1 }}
-    >
-      <Card className={`backdrop-blur-md border-2 transition-all duration-300 hover:shadow-xl ${themeClasses.cardBg}`}>
-        <CardHeader>
-          <CardTitle className={`flex items-center gap-2 ${themeClasses.cardTitle}`}>
-            <Plus className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-            <span>Create New Room</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-4 sm:p-6">
-          {showCreateForm ? (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Label className={themeClasses.subtitleColor}>Room Name</Label>
+    <Card>
+      <CardHeader className="p-5 pb-4 sm:p-6 sm:pb-4">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
+          Create a room
+        </CardTitle>
+        <p className="text-[13px] text-muted">Start a shared editor with its own room code.</p>
+      </CardHeader>
+      <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor={nameId}>Room name</Label>
+            <Input
+              id={nameId}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+                if (error) setError('');
+              }}
+              placeholder="Design review"
+              maxLength={80}
+              autoComplete="off"
+              aria-invalid={error && !name.trim() ? true : undefined}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={languageId}>Language</Label>
+            <Select
+              id={languageId}
+              value={language}
+              onChange={(event) => setLanguage(event.target.value)}
+              className="h-10"
+            >
+              {CODELAB_LANGUAGES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor={privateId} className="flex cursor-pointer items-start gap-2.5">
+              <input
+                id={privateId}
+                type="checkbox"
+                checked={isPrivate}
+                onChange={(event) => setIsPrivate(event.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-border accent-accent"
+              />
+              <span>
+                <span className="block text-[13px] font-medium text-text">Private room</span>
+                <span className="block text-[12px] leading-relaxed text-muted">
+                  Keep it off the room list. People join with the code, a password, or an invite from you.
+                </span>
+              </span>
+            </label>
+
+            {isPrivate && (
+              <div className="space-y-1.5 pl-6">
+                <Label htmlFor={passwordId}>Room password (optional)</Label>
                 <Input
-                  value={newRoomName}
-                  onChange={(e) => setNewRoomName(e.target.value)}
-                  placeholder="My Awesome Project"
-                  className={`text-sm ${themeClasses.inputBg}`}
-                  required
+                  id={passwordId}
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Leave blank for invite only"
+                  autoComplete="new-password"
+                  maxLength={128}
                 />
-                {!newRoomName.trim() && (
-                  <p className="text-xs text-gray-500">Required field</p>
-                )}
+                <p className="text-[12px] leading-relaxed text-muted">
+                  Leave blank to let only people you add as members in.
+                </p>
               </div>
-              <div className="space-y-2">
-                <Label className={themeClasses.subtitleColor}>Language</Label>
-                <div className="relative flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() => scrollLanguageSlider("left")}
-                    className={`flex-shrink-0 z-10 ${themeClasses.outlineButton}`}
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </Button>
-                  <div
-                    ref={languageSliderRef}
-                    className={`flex overflow-x-auto space-x-2 p-2 border rounded-md ${themeClasses.languageSliderBg} scrollbar-hide`}
-                    style={{
-                      scrollSnapType: "x mandatory",
-                      WebkitOverflowScrolling: "touch",
-                    }}
-                  >
-                    {languages.map((lang) => (
-                      <div
-                        key={lang.value}
-                        onClick={() => setNewRoomLanguage(lang.value)}
-                        className={`flex-shrink-0 px-4 py-2 rounded-md cursor-pointer text-sm transition-all duration-200 ${themeClasses.languageItemBg} ${
-                          newRoomLanguage === lang.value
-                            ? theme === "dark"
-                              ? "bg-purple-500/20 border-purple-500"
-                              : theme === "green"
-                              ? "bg-emerald-500/20 border-emerald-500"
-                              : "bg-orange-500/20 border-orange-500"
-                            : ""
-                        }`}
-                        style={{ scrollSnapAlign: "center", minWidth: "100px" }}
-                      >
-                        <span className={getLanguageColor(lang.value)}>
-                          {lang.label}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() => scrollLanguageSlider("right")}
-                    className={`flex-shrink-0 z-10 ${themeClasses.outlineButton}`}
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </Button>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={roomSettings.isPrivate}
-                  onChange={(e) =>
-                    setRoomSettings({ ...roomSettings, isPrivate: e.target.checked })
-                  }
-                  className="h-4 w-4"
-                />
-                <Label className={themeClasses.subtitleColor}>Private Room</Label>
-              </div>
-              {roomSettings.isPrivate && (
-                <div className="space-y-2">
-                  <Label className={themeClasses.subtitleColor}>Room Password</Label>
-                  <Input
-                    type="password"
-                    value={roomPassword}
-                    onChange={(e) => setRoomPassword(e.target.value)}
-                    placeholder="Enter room password"
-                    className={`text-sm ${themeClasses.inputBg}`}
-                    required
-                  />
-                  {!roomPassword.trim() && (
-                    <p className="text-xs text-gray-500">Required field</p>
-                  )}
-                </div>
-              )}
-              <div className="flex gap-3">
-                <Button
-                  onClick={() => setShowCreateForm(false)}
-                  className={`flex-1 px-4 py-2 text-sm ${themeClasses.outlineButton}`}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  onClick={handleCreateRoom}
-                  disabled={isSubmitting}
-                  className={`flex-1 px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg`}
-                >
-                  {isSubmitting ? (
-                    <div className="flex items-center gap-2">
-                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                      <span>Creating...</span>
-                    </div>
-                  ) : (
-                    "Create Room"
-                  )}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <p className={`text-sm ${themeClasses.subtitleColor}`}>
-                Start a new collaborative coding session with your team
-              </p>
-              <Button
-                onClick={() => setShowCreateForm(true)}
-                className={`w-full px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg`}
-              >
-                <Plus className="w-4 h-4 mr-2" />
-                Create New Room
-              </Button>
-            </div>
+            )}
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {error}
+            </p>
           )}
-        </CardContent>
-      </Card>
-    </motion.div>
+
+          <Button type="submit" className="w-full" disabled={submitting}>
+            {submitting ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            )}
+            {submitting ? 'Creating room' : 'Create room'}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
