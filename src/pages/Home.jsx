@@ -150,14 +150,7 @@ export default function Home() {
   const handleSessionSubmit = (event) => {
     event.preventDefault();
     if (sessionCode.length !== 6) return;
-    const target = `/codelab?room=${sessionCode}`;
-    if (isFullAccount) {
-      navigate(target);
-    } else {
-      // Rooms are private and need an account. Sign in first, then land
-      // directly in the room with this code.
-      navigate('/login', { state: { from: target } });
-    }
+    navigate(`/codelab?room=${sessionCode}`);
   };
 
   const handleSessionCodeChange = (event) => {
@@ -303,7 +296,7 @@ export default function Home() {
                 htmlFor="session-code"
                 className="mb-2 block text-center font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-subtle"
               >
-                Start a new session
+                Start or join a session
               </label>
               <form onSubmit={handleSessionSubmit} className="flex items-stretch gap-2">
                 <div className="relative min-w-0 flex-1">
@@ -319,14 +312,14 @@ export default function Home() {
                     spellCheck={false}
                     autoComplete="off"
                     autoCapitalize="characters"
-                    aria-label="Session code"
+                    aria-label="Room code"
                     className="h-11 w-full rounded-lg border border-border bg-surface pl-9 pr-10 font-mono text-[15px] font-medium uppercase tracking-[0.22em] text-text shadow-sm transition-colors placeholder:text-subtle focus:border-accent/70 focus:outline-none focus:ring-2 focus:ring-accent/20"
                   />
                   <button
                     type="button"
                     onClick={() => setSessionCode(generateSessionCode())}
                     title="Generate a new code"
-                    aria-label="Generate a new session code"
+                    aria-label="Generate a new room code"
                     className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-subtle transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -337,9 +330,8 @@ export default function Home() {
                 </Button>
               </form>
               <p className="mt-2.5 text-center text-[12.5px] leading-relaxed text-subtle">
-                {isFullAccount
-                  ? 'Opens a live CodeLab room with this code. Share it with anyone to edit together.'
-                  : 'CodeLab rooms are private. You will sign in once, then the room opens with this code.'}
+                Opens CodeLab with this code. An existing room lets you join right away; a fresh
+                code starts a room you host and moderate, no account needed.
               </p>
             </div>
           </div>
@@ -398,11 +390,11 @@ export default function Home() {
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
             <span>
               This is a limited session on this device. Pastes you create here are public and will not appear in a
-              dashboard.{' '}
+              dashboard, and live CodeLab rooms are unavailable.{' '}
               <Link to="/login" className="font-medium text-accent underline underline-offset-4">
                 Sign in
               </Link>{' '}
-              to keep a history.
+              to keep a history and join rooms.
             </span>
           </div>
         )}

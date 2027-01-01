@@ -3,7 +3,6 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { isFirebaseConfigured, missingEnvVars } from './firebase';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Layout from './components/Layout';
-import RequireAccount from './components/RequireAccount';
 import { Wordmark } from './components/Logo';
 
 const Home = lazy(() => import('./pages/Home'));
@@ -80,16 +79,7 @@ function AppRoutes() {
         <Route path="/view/:id" element={<Layout><PasteView /></Layout>} />
         <Route path="/dashboard" element={<Layout><Dashboard /></Layout>} />
         <Route path="/clipboard" element={<Layout><Clipboard /></Layout>} />
-        <Route
-          path="/codelab"
-          element={
-            <Layout>
-              <RequireAccount>
-                <CodeLab />
-              </RequireAccount>
-            </Layout>
-          }
-        />
+        <Route path="/codelab" element={<Layout><CodeLab /></Layout>} />
         <Route path="/login" element={<Layout><Login /></Layout>} />
         <Route path="*" element={<Layout><NotFound /></Layout>} />
       </Routes>

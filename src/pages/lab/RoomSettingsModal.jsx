@@ -4,31 +4,54 @@ import { Modal } from '../../components/ui/modal';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Button } from '../../components/ui/button';
-import { getRoomName, isRoomPrivate } from '../../lib/codelab';
+import { Select } from '../../components/ui/select';
+import { isPasswordProtected } from '../../lib/passwords';
+import {
+  CODELAB_LANGUAGES,
+  DEFAULT_CODELAB_LANGUAGE,
+  getRoomName,
+  isRoomPrivate,
+} from '../../lib/codelab';
 
 export default function RoomSettingsModal({ open, onClose, room, onSave, onDelete }) {
+  const nameId = useId();
+  const languageId = useId();
   const privateId = useId();
   const passwordId = useId();
+  const removePasswordId = useId();
   const formId = useId();
 
+  const [name, setName] = useState(() => getRoomName(room));
+  const [language, setLanguage] = useState(() => room?.language || DEFAULT_CODELAB_LANGUAGE);
   const [isPrivate, setIsPrivate] = useState(() => isRoomPrivate(room));
   const [password, setPassword] = useState('');
+  const [removePassword, setRemovePassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [deleteError, setDeleteError] = useState('');
 
-  const hasPassword = Boolean(room?.password_hash) || Boolean(room?.password);
+  const hasPassword = isPasswordProtected(room);
   const busy = saving || deleting;
 
   const handleSave = async (event) => {
     event.preventDefault();
     if (busy) return;
+    if (!name.trim()) {
+      setSaveError('Give the room a name.');
+      return;
+    }
     setSaving(true);
     setSaveError('');
     try {
-      await onSave({ isPrivate, password });
+      await onSave({
+        name: name.trim(),
+        language,
+        isPrivate,
+        password,
+        removePassword: hasPassword && removePassword,
+      });
       onClose();
     } catch (error) {
       setSaveError(error?.message || 'Could not save room settings. Try again.');
@@ -71,6 +94,42 @@ export default function RoomSettingsModal({ open, onClose, room, onSave, onDelet
     >
       <div className="space-y-5">
         <form id={formId} onSubmit={handleSave} noValidate className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor={nameId}>Room name</Label>
+            <Input
+              id={nameId}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+                if (saveError) setSaveError('');
+              }}
+              placeholder="Design review"
+              maxLength={80}
+              autoComplete="off"
+              disabled={busy}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={languageId}>Language</Label>
+            <Select
+              id={languageId}
+              value={language}
+              onChange={(event) => setLanguage(event.target.value)}
+              disabled={busy}
+              className="h-10"
+            >
+              {CODELAB_LANGUAGES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </Select>
+            <p className="text-[12px] leading-relaxed text-muted">
+              Everyone in the room sees the new language right away.
+            </p>
+          </div>
+
           <label htmlFor={privateId} className="flex cursor-pointer items-start gap-2.5">
             <input
               id={privateId}
@@ -83,27 +142,46 @@ export default function RoomSettingsModal({ open, onClose, room, onSave, onDelet
             <span>
               <span className="block text-[13px] font-medium text-text">Private room</span>
               <span className="block text-[12px] leading-relaxed text-muted">
-                Hide the room from the room list. People still join with the room code.
+                Hide the room from the Open rooms list. People still join with the room code or link.
               </span>
             </span>
           </label>
 
           <div className="space-y-1.5">
-            <Label htmlFor={passwordId}>New password (optional)</Label>
+            <Label htmlFor={passwordId}>Room password</Label>
             <Input
               id={passwordId}
               type="password"
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (event.target.value) setRemovePassword(false);
+              }}
               placeholder={hasPassword ? 'Leave blank to keep the current password' : 'Add a password'}
               autoComplete="new-password"
               maxLength={128}
-              disabled={busy}
+              disabled={busy || (hasPassword && removePassword)}
             />
+            {hasPassword && (
+              <label htmlFor={removePasswordId} className="mt-1 flex cursor-pointer items-center gap-2 text-[12px] text-muted">
+                <input
+                  id={removePasswordId}
+                  type="checkbox"
+                  checked={removePassword}
+                  onChange={(event) => {
+                    setRemovePassword(event.target.checked);
+                    if (event.target.checked) setPassword('');
+                  }}
+                  disabled={busy}
+                  className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-border accent-accent disabled:cursor-not-allowed"
+                />
+                Remove the current password
+              </label>
+            )}
             <p className="text-[12px] leading-relaxed text-muted">
               {hasPassword
-                ? 'Leave this blank to keep the current password. Enter a new one to replace it.'
-                : 'When set, people who are not members must enter it to join with the room code.'}
+                ? 'Enter a new password to replace the current one. People who already joined stay in.'
+                : 'When set, people who are not in the room yet must enter it the first time they join.'}
             </p>
           </div>
 

@@ -8,7 +8,7 @@ export function isLocalGuest(user) {
   return Boolean(user && user.isLocalGuest === true);
 }
 
-/** True when the user can use email-keyed features such as CodeLab rooms. */
+/** True for signed-in Google or GitHub accounts. Hosting CodeLab rooms needs one. */
 export function isFullAccount(user) {
   return Boolean(user && !isGuestUser(user));
 }
@@ -43,9 +43,8 @@ export function getAuthProviderLabel(user) {
 }
 
 /**
- * A stable, email-like key for collections that are keyed by the user's email
- * (CodeLab uses `request.auth.token.email` in security rules, which is null for
- * anonymous users, while full accounts always have an email).
+ * A stable key for collections keyed by the user's identity. Rooms and their
+ * subcollections are keyed by uid; legacy member documents still use email.
  */
 export function getUserKey(user) {
   return user?.email || user?.uid || '';

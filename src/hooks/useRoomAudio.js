@@ -1,13 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Mic, MicOff, Phone, PhoneOff, Settings, Volume2 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
-import { Button } from '../../components/ui/button';
-import { Modal } from '../../components/ui/modal';
-import { db } from '../../firebase';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { db } from '../firebase';
 import {
   addDoc,
-  arrayRemove,
-  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -15,7 +9,6 @@ import {
   onSnapshot,
   query,
   setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 
@@ -27,11 +20,12 @@ const ICE_CONFIG = {
   iceCandidatePoolSize: 10,
 };
 
-// Presence heartbeats run every 30 seconds; users who stop sending them drop
-// off the participant list after this window.
+// Presence heartbeats run every 30 seconds; people who stop sending them drop
+// off the online list after this window.
 const PRESENCE_FRESH_MS = 75_000;
+const HEARTBEAT_MS = 30_000;
 
-function formatDuration(totalSeconds) {
+export function formatCallDuration(totalSeconds) {
   const safe = Math.max(0, Number(totalSeconds) || 0);
   const hours = Math.floor(safe / 3600);
   const minutes = Math.floor((safe % 3600) / 60);
@@ -59,21 +53,22 @@ function isFreshPresence(data) {
   return Date.now() - data.lastActive < PRESENCE_FRESH_MS;
 }
 
-export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
+/**
+ * WebRTC room audio plus presence for a CodeLab room. Every person in the room
+ * announces presence while mounted; audio connections are negotiated through
+ * the room's `signaling` collection and the host can force-mute people through
+ * the room's `mutedUsers` list.
+ */
+export function useRoomAudio({ roomId, userId, displayName }) {
   const [isAudioActive, setIsAudioActive] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [forcedMuted, setForcedMuted] = useState(false);
   const [error, setError] = useState('');
-  const [activeConnections, setActiveConnections] = useState([]);
-  const [activeUsers, setActiveUsers] = useState([]);
-  const [mutedUsers, setMutedUsers] = useState([]);
+  const [onlineUsers, setOnlineUsers] = useState([]);
+  const [connectedIds, setConnectedIds] = useState([]);
   const [callDuration, setCallDuration] = useState(0);
   const [volumes, setVolumes] = useState({});
-  const [showManageModal, setShowManageModal] = useState(false);
-  const [manageError, setManageError] = useState('');
-  const [manageBusy, setManageBusy] = useState(false);
 
-  const localAudioRef = useRef(null);
   const remoteAudiosRef = useRef({});
   const peersRef = useRef({});
   const localStreamRef = useRef(null);
@@ -85,6 +80,9 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
   const mutedUsersRef = useRef([]);
   const volumesRef = useRef({});
   const activeSessionRef = useRef(0);
+  const displayNameRef = useRef(displayName);
+
+  displayNameRef.current = displayName;
 
   const teardownAudio = useCallback(
     ({ updatePresence = true } = {}) => {
@@ -114,19 +112,13 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
       remoteAudiosRef.current = {};
       candidateQueueRef.current = {};
       initiatedCallsRef.current.clear();
-      if (localAudioRef.current) localAudioRef.current.srcObject = null;
       callStartTimeRef.current = null;
 
       isAudioActiveRef.current = false;
       setIsAudioActive(false);
       setIsMuted(false);
-      setActiveConnections([]);
-      volumesRef.current = {};
-      setVolumes({});
+      setConnectedIds([]);
       setCallDuration(0);
-      setShowManageModal(false);
-      setManageBusy(false);
-      setManageError('');
       setError('');
 
       if (updatePresence && roomId && userId) {
@@ -175,9 +167,11 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
         audio.srcObject = stream;
         audio.play().catch((err) => {
           console.warn('Could not play remote audio', err);
-          setError('Your browser blocked remote audio. Click Start audio or interact with the page to allow playback.');
+          setError(
+            'Your browser blocked remote audio. Click Start audio or interact with the page to allow playback.',
+          );
         });
-        setActiveConnections((prev) =>
+        setConnectedIds((prev) =>
           prev.includes(remoteUserId) ? prev : [...prev, remoteUserId],
         );
       };
@@ -206,7 +200,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
           delete candidateQueueRef.current[remoteUserId];
           initiatedCallsRef.current.delete(remoteUserId);
           delete volumesRef.current[remoteUserId];
-          setActiveConnections((prev) => prev.filter((id) => id !== remoteUserId));
+          setConnectedIds((prev) => prev.filter((id) => id !== remoteUserId));
           setVolumes((prev) => {
             if (!(remoteUserId in prev)) return prev;
             const next = { ...prev };
@@ -214,7 +208,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
             return next;
           });
         } else if (state === 'connected') {
-          setActiveConnections((prev) =>
+          setConnectedIds((prev) =>
             prev.includes(remoteUserId) ? prev : [...prev, remoteUserId],
           );
         }
@@ -309,10 +303,6 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
     }
 
     localStreamRef.current = stream;
-    if (localAudioRef.current) {
-      localAudioRef.current.srcObject = stream;
-      localAudioRef.current.play().catch(() => {});
-    }
 
     if (mutedUsersRef.current.includes(userId)) {
       forcedMutedRef.current = true;
@@ -346,7 +336,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
           lastActive: Date.now(),
           userId,
           audioActive: true,
-          displayName: displayName || userId,
+          displayName: displayNameRef.current || userId,
         },
         { merge: true },
       );
@@ -377,7 +367,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
     } catch (err) {
       console.warn('Could not read room presence', err);
     }
-  }, [roomId, userId, displayName, initiateCall]);
+  }, [roomId, userId, initiateCall]);
 
   useEffect(() => {
     if (!roomId || !userId) return undefined;
@@ -398,7 +388,6 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
         const data = snapshot.data() || {};
         const list = Array.isArray(data.mutedUsers) ? data.mutedUsers : [];
         mutedUsersRef.current = list;
-        setMutedUsers(list);
 
         if (list.includes(userId)) {
           forcedMutedRef.current = true;
@@ -425,7 +414,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
         lastActive: Date.now(),
         userId,
         audioActive: isAudioActiveRef.current,
-        displayName: displayName || userId,
+        displayName: displayNameRef.current || userId,
       },
       { merge: true },
     ).catch((err) => console.warn('Could not announce presence', err));
@@ -433,10 +422,10 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
     const presenceInterval = setInterval(() => {
       setDoc(
         presenceRef,
-        { lastActive: Date.now(), displayName: displayName || userId },
+        { lastActive: Date.now(), displayName: displayNameRef.current || userId },
         { merge: true },
       ).catch((err) => console.warn('Presence heartbeat failed', err));
-    }, 30000);
+    }, HEARTBEAT_MS);
 
     const unsubscribePresence = onSnapshot(
       collection(db, 'rooms', roomId, 'presence'),
@@ -447,7 +436,8 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
         snapshot.forEach((presenceDoc) => {
           if (presenceDoc.id === userId) return;
           const data = presenceDoc.data() || {};
-          const fresh = typeof data.lastActive !== 'number' || now - data.lastActive < PRESENCE_FRESH_MS;
+          const fresh =
+            typeof data.lastActive !== 'number' || now - data.lastActive < PRESENCE_FRESH_MS;
           if (!fresh) return;
           users.push({
             id: presenceDoc.id,
@@ -457,7 +447,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
           });
         });
         users.sort((a, b) => a.displayName.localeCompare(b.displayName));
-        setActiveUsers(users);
+        setOnlineUsers(users);
 
         if (!isAudioActiveRef.current) return;
         snapshot.docChanges().forEach((change) => {
@@ -571,13 +561,13 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
       unsubscribePresence();
       unsubscribeSignaling();
       teardownAudio({ updatePresence: false });
-      setDoc(
-        presenceRef,
-        { audioActive: false, lastActive: Date.now() },
-        { merge: true },
-      ).catch(() => {});
+      deleteDoc(presenceRef).catch(() => {});
+      mutedUsersRef.current = [];
+      forcedMutedRef.current = false;
+      setForcedMuted(false);
+      setOnlineUsers([]);
     };
-  }, [roomId, userId, displayName, setupPeerConnection, flushQueuedCandidates, initiateCall, startAudio, teardownAudio]);
+  }, [roomId, userId, setupPeerConnection, flushQueuedCandidates, initiateCall, startAudio, teardownAudio]);
 
   useEffect(() => {
     if (!isAudioActive) return undefined;
@@ -591,271 +581,41 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
     return () => clearInterval(timer);
   }, [isAudioActive]);
 
-  const toggleMute = () => {
+  const toggleMute = useCallback(() => {
     if (!localStreamRef.current || forcedMutedRef.current) return;
-    const nextMuted = !isMuted;
-    localStreamRef.current.getAudioTracks().forEach((track) => {
-      track.enabled = !nextMuted;
+    setIsMuted((prev) => {
+      const nextMuted = !prev;
+      localStreamRef.current?.getAudioTracks().forEach((track) => {
+        track.enabled = !nextMuted;
+      });
+      return nextMuted;
     });
-    setIsMuted(nextMuted);
-  };
+  }, []);
 
-  const handleVolumeChange = (remoteUserId, rawValue) => {
+  const handleVolumeChange = useCallback((remoteUserId, rawValue) => {
     const value = Math.max(0, Math.min(1, Number(rawValue) / 100));
     volumesRef.current = { ...volumesRef.current, [remoteUserId]: value };
     setVolumes((prev) => ({ ...prev, [remoteUserId]: value }));
     const audio = remoteAudiosRef.current[remoteUserId];
     if (audio) audio.volume = value;
+  }, []);
+
+  const clearError = useCallback(() => setError(''), []);
+  const stopAudio = useCallback(() => teardownAudio(), [teardownAudio]);
+
+  return {
+    isAudioActive,
+    isMuted,
+    forcedMuted,
+    error,
+    clearError,
+    onlineUsers,
+    connectedIds,
+    volumes,
+    handleVolumeChange,
+    startAudio,
+    stopAudio,
+    toggleMute,
+    callDuration,
   };
-
-  const muteAllUsers = async () => {
-    if (!isAdmin) return;
-    setManageBusy(true);
-    setManageError('');
-    try {
-      const snapshot = await getDocs(collection(db, 'rooms', roomId, 'presence'));
-      const targets = [];
-      snapshot.forEach((presenceDoc) => {
-        const data = presenceDoc.data() || {};
-        if (presenceDoc.id === userId || !isFreshPresence(data)) return;
-        targets.push(presenceDoc.id);
-      });
-      await updateDoc(doc(db, 'rooms', roomId), { mutedUsers: targets });
-    } catch (err) {
-      console.warn('Mute everyone failed', err);
-      setManageError('Could not mute everyone right now. Try again.');
-    } finally {
-      setManageBusy(false);
-    }
-  };
-
-  const unmuteAllUsers = async () => {
-    if (!isAdmin) return;
-    setManageBusy(true);
-    setManageError('');
-    try {
-      await updateDoc(doc(db, 'rooms', roomId), { mutedUsers: [] });
-    } catch (err) {
-      console.warn('Unmute everyone failed', err);
-      setManageError('Could not unmute everyone right now. Try again.');
-    } finally {
-      setManageBusy(false);
-    }
-  };
-
-  const toggleMuteUser = async (targetUserId) => {
-    if (!isAdmin) return;
-    setManageBusy(true);
-    setManageError('');
-    try {
-      const roomRef = doc(db, 'rooms', roomId);
-      if (mutedUsers.includes(targetUserId)) {
-        await updateDoc(roomRef, { mutedUsers: arrayRemove(targetUserId) });
-      } else {
-        await updateDoc(roomRef, { mutedUsers: arrayUnion(targetUserId) });
-      }
-    } catch (err) {
-      console.warn('Could not update participant mute', err);
-      setManageError('Could not update that participant. Try again.');
-    } finally {
-      setManageBusy(false);
-    }
-  };
-
-  const openManageModal = () => {
-    setManageError('');
-    setShowManageModal(true);
-  };
-
-  const closeManageModal = () => {
-    if (manageBusy) return;
-    setManageError('');
-    setShowManageModal(false);
-  };
-
-  const connectedPeople = activeConnections.map((id) => ({
-    id,
-    name: activeUsers.find((entry) => entry.id === id)?.displayName || id,
-  }));
-
-  return (
-    <>
-      <Card>
-        <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 p-4 sm:p-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-accent">
-              <Mic className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0">
-              <CardTitle className="text-sm">Audio</CardTitle>
-              <p className="text-[11px] text-muted">
-                {isAudioActive ? `Live for ${formatDuration(callDuration)}` : 'Talk with the room'}
-              </p>
-            </div>
-          </div>
-          {isAdmin && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={openManageModal}
-              aria-label="Manage audio"
-              title="Manage audio"
-            >
-              <Settings className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          )}
-        </CardHeader>
-
-        <CardContent className="space-y-3 p-4 pt-0 sm:p-4 sm:pt-0">
-          {error && (
-            <p
-              role="alert"
-              className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger"
-            >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {error}
-            </p>
-          )}
-
-          <div className="flex items-center gap-2">
-            {isAudioActive ? (
-              <Button
-                variant="destructive"
-                size="sm"
-                className="flex-1"
-                onClick={() => teardownAudio()}
-              >
-                <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
-                End audio
-              </Button>
-            ) : (
-              <Button size="sm" className="flex-1" onClick={startAudio}>
-                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                Start audio
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={toggleMute}
-              disabled={!isAudioActive || forcedMuted}
-            >
-              {forcedMuted || isMuted ? (
-                <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {forcedMuted ? 'Muted by host' : isMuted ? 'Unmute' : 'Mute'}
-            </Button>
-          </div>
-
-          {!isAudioActive && (
-            <p className="text-[12px] leading-relaxed text-muted">
-              Join audio to talk. Your browser will ask for microphone access.
-            </p>
-          )}
-
-          {connectedPeople.length > 0 && (
-            <div className="space-y-2 border-t border-border pt-3">
-              <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-subtle">
-                Connected
-              </p>
-              {connectedPeople.map((person) => (
-                <div key={person.id} className="flex items-center gap-2">
-                  <Volume2 className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-                  <span className="w-20 shrink-0 truncate text-[12px] text-text">{person.name}</span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={Math.round((volumes[person.id] ?? 1) * 100)}
-                    onChange={(event) => handleVolumeChange(person.id, event.target.value)}
-                    aria-label={`Volume for ${person.name}`}
-                    className="h-1.5 flex-1 cursor-pointer accent-accent"
-                  />
-                </div>
-              ))}
-            </div>
-          )}
-
-          <audio ref={localAudioRef} muted autoPlay className="hidden" />
-        </CardContent>
-      </Card>
-
-      <Modal
-        open={isAdmin && showManageModal}
-        onClose={closeManageModal}
-        title="Manage audio"
-        description="Mute people in this room. They stay muted until you unmute them."
-        size="md"
-      >
-        <div className="space-y-4">
-          {manageError && (
-            <p
-              role="alert"
-              className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger"
-            >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {manageError}
-            </p>
-          )}
-
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="flex-1"
-              onClick={muteAllUsers}
-              disabled={manageBusy}
-            >
-              Mute everyone
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="flex-1"
-              onClick={unmuteAllUsers}
-              disabled={manageBusy}
-            >
-              Unmute everyone
-            </Button>
-          </div>
-
-          <div className="space-y-2">
-            <p className="text-[12px] font-medium text-muted">People in this room</p>
-            {activeUsers.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-[13px] text-muted">
-                No one else is here yet.
-              </p>
-            ) : (
-              activeUsers.map((person) => {
-                const muted = mutedUsers.includes(person.id);
-                return (
-                  <div
-                    key={person.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/60 px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-[13px] font-medium text-text">{person.displayName}</p>
-                      <p className="text-[11px] text-subtle">
-                        {muted ? 'Muted by host' : person.audioActive ? 'In audio' : 'Online'}
-                      </p>
-                    </div>
-                    <Button
-                      variant={muted ? 'secondary' : 'ghost'}
-                      size="sm"
-                      onClick={() => toggleMuteUser(person.id)}
-                      disabled={manageBusy}
-                    >
-                      {muted ? 'Unmute' : 'Mute'}
-                    </Button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      </Modal>
-    </>
-  );
 }

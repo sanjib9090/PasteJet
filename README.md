@@ -7,21 +7,23 @@ Live app: [https://pastejet.vercel.app](https://pastejet.vercel.app)
 ## Features
 
 - **Pasting without an account.** Paste code or text, pick a language, attach a file and share a link in seconds.
-- **Optional accounts.** PasteJet starts a silent guest session on first load. You only sign in when you want to keep work across devices, see your history in the dashboard or open CodeLab rooms. Signing in upgrades the current guest session so pastes created before signing in stay yours.
+- **Optional accounts.** PasteJet starts a silent guest session on first load. You only sign in when you want to keep work across devices or see your history in the dashboard. Signing in upgrades the current guest session so pastes created before signing in stay yours.
 - **Paste options.** Public or unlisted visibility, password protection, expiry dates and custom links. Expired and password-protected pastes are handled in the viewer.
 - **Syntax highlighted viewer.** Language detection, copy and download actions, view counts and a clean reading layout.
 - **Dashboard.** Search and filter your pastes, review paste metadata and update your display name.
 - **Clipboard sync.** Send text from one device and retrieve it on another with a six-character code. Recent clipboards are stored per account, with an on-device fallback when no cloud session is available.
-- **CodeLab rooms.** Shared rooms with live code sync, remote cursors, chat, peer-to-peer audio, code execution, version history, member management and room settings. Rooms need a Google or GitHub account so membership and history stay tied to an email address.
+- **CodeLab rooms.** Shared rooms with live code sync, remote cursors, chat, peer-to-peer audio, code execution, version history and host moderation tools. No account is needed to join or host: a silent guest session is enough. The room workspace pairs a viewport-tall editor card with a sticky Chat and People sidebar, sound cues and unread counts.
+- **Room hosting for guests.** Creating a room makes you its host, whether you are a guest or signed in. Hosts can mute everyone, mute one person, remove and unban people, edit room settings, save and restore versions and end the room. Public rooms appear under Open rooms in the lobby, and your own rooms stay under Your rooms.
 - **Built-in code runner.** Run supported languages through a configurable execution endpoint and see stdout, stderr and friendly error messages.
 - **Dark and light themes.** Theme choice is saved in `localStorage` and applied before the app renders.
 
 ## How accounts work
 
 - On first load PasteJet starts a silent Firebase anonymous session, or an on-device guest identity if anonymous auth is unavailable.
-- Pasting, viewing, the dashboard, clipboard sync and theme switching work immediately with no sign-in screen.
+- Pasting, viewing, the dashboard, clipboard sync, theme switching and CodeLab all work immediately with no sign-in screen.
 - Signing in with Google or GitHub links the account to the current guest user, so existing pastes and clipboards remain owned by you.
-- CodeLab is gated behind a full account because rooms, members, presence and version history are keyed by email address.
+- CodeLab rooms use the silent Firebase session. Guests can join rooms, host their own rooms, chat, talk over audio and moderate rooms they created. The local fallback guest, used only when anonymous auth is unavailable, cannot open live rooms.
+- A room records its host in `owner_uid`. Legacy rooms without `owner_uid` fall back to matching `created_by` by email for full accounts only.
 - Signing out returns to the default no-account experience and starts a fresh guest session.
 
 ## Tech stack
@@ -99,7 +101,7 @@ All client environment variables are exposed to the browser. The Firebase web co
 
 ### Authentication
 
-Enable the Google, GitHub and Anonymous providers. For GitHub sign-in, make sure the OAuth app is configured in the Firebase console and the provider can read the account email address, because CodeLab uses the email as the room member key.
+Enable the Google, GitHub and Anonymous providers. Anonymous auth powers the silent guest session used for public pastes and CodeLab rooms, including guest hosting. For GitHub sign-in, make sure the OAuth app is configured in the Firebase console and the provider can read the account email address. Guests have no email, so their room member documents are keyed by anonymous uid instead.
 
 ### Firestore rules
 
@@ -108,10 +110,10 @@ The repository ships a complete ruleset in [`firestore.rules`](firestore.rules).
 - Pastes: public reads, owner writes, and a narrow view-counter increment that can only change `views` by one.
 - Users: each account can only read and write its own profile document.
 - Clipboards: public retrieval by code, owner writes, creates tied to the signed-in user.
-- Rooms: email-account reads, owner-controlled settings, member code edits restricted to the `content` field.
+- Rooms: live-session reads, create allowed for any live session including anonymous guests, host ownership through `owner_uid`, owner-controlled settings, and member code edits restricted to the `content` field.
 - Room subcollections: messages, members, presence, cursors, WebRTC signaling, execution results and version history, each with rules for who may read, create or delete.
 
-Publish the rules with the Firebase CLI if you use it:
+Publishing to Vercel only ships the client code. It does not publish Firestore rules. After pulling changes to `firestore.rules`, publish them from **Firebase Console > Firestore Database > Rules**, or with the Firebase CLI if you use it:
 
 ```bash
 firebase deploy --only firestore:rules
@@ -123,7 +125,7 @@ No composite indexes are required. All queries use single-field filters (`create
 
 - Paste and room passwords are hashed with bcrypt before they are stored. Older plaintext fields are still verified for compatibility, and room settings migrate a legacy password to a bcrypt hash when the owner saves settings.
 - Password checks for pastes and rooms happen in the browser. Firestore rules cannot verify a bcrypt hash, so password protection and the room `isPrivate` flag are access barriers in the app, not encryption. Anyone with direct database access under a signed-in account can still bypass the client check. Do not store secrets or sensitive data in pastes or rooms.
-- CodeLab rooms are readable by signed-in email accounts that know the room code. The private flag hides a room from the lobby and requires the room code plus password or an invite to join through the app.
+- CodeLab rooms are readable by live Firebase sessions that know the room code, including anonymous guest sessions. The private flag hides a room from the lobby and requires the room code plus password or an invite to join through the app.
 - WebRTC audio is peer-to-peer. Firestore is only used for presence and signaling, and microphone permission is required.
 - Code execution sends the current room code to the configured runner endpoint. Review that service's privacy and retention behavior before using it with sensitive code.
 - The Firebase web config in `.env` is expected to be public. Do not put private API keys, service account credentials or admin tokens in this repository or in any `VITE_` or `REACT_APP_` variable.
@@ -134,8 +136,11 @@ No composite indexes are required. All queries use single-field filters (`create
 - Shared code syncs after a short debounce. Pending edits are flushed when leaving the room, with automatic retries on failure.
 - Code, paste and clipboard payloads are capped around 900 KB to stay inside the 1 MiB Firestore document limit.
 - Languages with a configured runner version can be executed from the editor with the Run button or `Ctrl+Enter` / `Cmd+Enter`. HTML, CSS and other edit-only languages stay editable without a run action.
-- Owners can save manual version snapshots, restore older versions, add or remove members, change room settings, end the room and mute participants in audio.
-- CodeLab exits the room for members removed by the owner and for everyone when the owner ends a room. Stale cursors and old presence entries are ignored.
+- Anyone with a live session can host. Hosts are tracked by `owner_uid`, so a guest who creates a room keeps full host powers until that browser session ends. Sign in with Google or GitHub to keep hosting across devices.
+- Owners can save manual version snapshots, restore older versions, mute one person or everyone, remove and unban people, change room settings and end the room.
+- CodeLab exits the room for members removed by the owner and for everyone when the owner ends a room. Removed people cannot rejoin until the host unbans them. Stale cursors and old presence entries are ignored.
+- The lobby lists your hosted and joined rooms under Your rooms and public rooms under Open rooms. Join and Host cards sit side by side, and guests can edit their display name from the identity pill or the People tab.
+- The workspace uses a slim header toolbar, a viewport-tall editor with a collapsible output panel and status bar, and a sticky Chat and People sidebar. Sound cues play for joins, leaves and new messages from others, and can be turned off from the header. Unread chat messages are counted while another tab is open.
 
 ## Scripts
 
@@ -157,10 +162,11 @@ PasteJet/
 │   │   ├── CodeBlock.jsx     Syntax highlighted code viewer
 │   │   ├── Layout.jsx        App shell, navigation and theme toggle
 │   │   ├── Login.jsx         Optional sign-in page
-│   │   ├── Logo.jsx          Logo mark and wordmark
-│   │   └── RequireAccount.jsx Route guard for CodeLab
+│   │   └── Logo.jsx          Logo mark and wordmark
 │   ├── context/
 │   │   └── AuthContext.jsx   Guest sessions, sign-in, sign-out and profile refresh
+│   ├── hooks/
+│   │   └── useRoomAudio.js   Presence, mute state and WebRTC audio for CodeLab rooms
 │   ├── lib/
 │   │   ├── auth.js           Auth helpers and local guest fallback
 │   │   ├── clipboard.js      Clipboard helpers and local history storage
@@ -169,6 +175,7 @@ PasteJet/
 │   │   ├── dates.js          Date formatting helpers
 │   │   ├── languages.js      Paste languages and syntax language mapping
 │   │   ├── passwords.js      bcrypt hashing and password verification
+│   │   ├── sounds.js         Web Audio cues and sound preference storage
 │   │   ├── theme.js          Theme persistence helpers
 │   │   ├── user.js           User display and guest helpers
 │   │   └── utils.js          Class name helper
@@ -202,7 +209,7 @@ PasteJet/
 | `/view/:id` | Paste viewer (ID or custom link) |
 | `/dashboard` | Account dashboard |
 | `/clipboard` | Clipboard sync |
-| `/codelab` | CodeLab lobby and rooms (full account required) |
+| `/codelab` | CodeLab lobby and rooms (no account needed) |
 | `/codelab?room=CODE` | Direct room link |
 | `/login` | Optional sign-in page |
 
@@ -214,6 +221,7 @@ The frontend is set up for Vercel. Pushing to `main` triggers a deployment when 
 2. Use `npm run build` as the build command and `dist` as the output directory.
 3. Add the environment variables from the table above in **Project Settings > Environment Variables**.
 4. `vercel.json` rewrites every route to `/` so client-side routes work on refresh.
+5. Publish `firestore.rules` separately in **Firebase Console > Firestore Database > Rules** or with `firebase deploy --only firestore:rules`. A Vercel deployment does not update Firestore rules, and guest room creation fails on production until the rules that allow it are live.
 
 To use a different code runner, deploy an endpoint that accepts `{ language, version, code, input }` as JSON and returns `{ stdout, stderr }`, then set `VITE_CODE_RUNNER_URL` in your environment.
 

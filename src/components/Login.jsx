@@ -47,7 +47,7 @@ function safeRedirect(target, fallback = '/dashboard') {
 
 const BENEFITS = [
   'Keep your pastes on every device',
-  'Open private CodeLab rooms',
+  'Host and moderate your own CodeLab rooms',
   'Pick up any paste from your dashboard',
 ];
 
@@ -71,14 +71,9 @@ export default function Login() {
   const requestedFrom = location.state?.from || nextParam;
   const redirectTo = safeRedirect(requestedFrom);
 
-  // Skip destinations should never bounce back to a page that requires an
-  // account, such as the CodeLab room gate.
-  const skipTo =
-    requestedFrom && typeof requestedFrom === 'string' && requestedFrom.startsWith('/')
-      ? redirectTo.startsWith('/codelab')
-        ? '/'
-        : redirectTo
-      : '/';
+  // "Continue without an account" returns to the page that opened sign-in, so
+  // a shared CodeLab link still opens as a guest.
+  const skipTo = requestedFrom && typeof requestedFrom === 'string' ? redirectTo : '/';
 
   // A full account is already signed in. Guests may still visit this page to
   // upgrade their session.
@@ -118,8 +113,8 @@ export default function Login() {
             Sign in to <span className="font-display text-[1.08em] font-normal italic">PasteJet</span>
           </h1>
           <p className="mx-auto mt-2.5 max-w-sm text-sm leading-relaxed text-muted">
-            PasteJet works without an account. Sign in when you want your work on every device and access to
-            private rooms.
+            PasteJet works without an account. Sign in to sync your work across devices and host CodeLab rooms.
+            Guests can still join rooms with a code and edit, chat and talk.
           </p>
         </div>
 
@@ -201,7 +196,7 @@ export default function Login() {
 
         <p className="mt-4 flex items-center justify-center gap-1.5 text-center text-[12px] text-subtle">
           <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          Sign in is optional. Pasting never requires an account.
+          Sign in is optional. Pasting and joining CodeLab rooms work without an account.
         </p>
       </div>
     </div>
