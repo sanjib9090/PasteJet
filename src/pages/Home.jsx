@@ -25,6 +25,7 @@ import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { db, auth } from "../firebase";
 import { collection, addDoc, serverTimestamp, Timestamp, query, where, getDocs } from "firebase/firestore";
+import { hashPassword } from "../lib/passwords";
 
 const languages = [
   { value: "text", label: "Plain Text" },
@@ -136,7 +137,7 @@ export default function Home({ theme = 'dark', user }) {
         content: formData.content,
         language: formData.language,
         visibility: formData.visibility,
-        password: formData.password || null,
+        password_hash: await hashPassword(formData.password),
         custom_url: auth.currentUser ? formData.custom_url || null : null,
         expires_at: auth.currentUser ? calculateExpiry(formData.expires_at) : null,
         created_date: serverTimestamp(),

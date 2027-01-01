@@ -10,8 +10,7 @@ import {
   Sun,
   Users,
 } from 'lucide-react';
-import { signOut } from 'firebase/auth';
-import { auth } from '../firebase';
+import { useAuth } from '../context/AuthContext';
 import { Wordmark } from './Logo';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -25,7 +24,8 @@ const NAV_ITEMS = [
   { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
 ];
 
-export default function Layout({ children, user = null }) {
+export default function Layout({ children }) {
+  const { user, signOut } = useAuth();
   const [theme, setTheme] = useState(() => getInitialTheme());
   const location = useLocation();
   const navigate = useNavigate();
@@ -50,7 +50,7 @@ export default function Layout({ children, user = null }) {
 
   const handleSignOut = async () => {
     try {
-      await signOut(auth);
+      await signOut();
     } catch (error) {
       console.error('Sign out failed:', error);
     }
