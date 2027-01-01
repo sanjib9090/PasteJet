@@ -103,7 +103,9 @@ All client environment variables are exposed to the browser. The Firebase web co
 
 Enable the Google, GitHub and Anonymous providers. Anonymous auth powers the silent guest session used for public pastes and CodeLab rooms, including guest hosting. For GitHub sign-in, make sure the OAuth app is configured in the Firebase console and the provider can read the account email address. Guests have no email, so their room member documents are keyed by anonymous uid instead.
 
-Sign-in on `pastejet.vercel.app` and in local development uses the app origin for the Firebase auth handler instead of `<project>.firebaseapp.com`. `vercel.json` reverse proxies `/__/auth/*` to Firebase, and `src/firebase.js` points `authDomain` at `pastejet.vercel.app` for those origins. This keeps the popup and redirect flows on one origin so browsers that partition storage still receive the redirect result. Both OAuth clients must allow `https://pastejet.vercel.app/__/auth/handler` as a redirect or callback URL:
+Sign-in on `pastejet.vercel.app` and in local development uses the app origin for the Firebase auth handler instead of `<project>.firebaseapp.com`. `vercel.json` reverse proxies `/__/auth/*` to Firebase, and `src/firebase.js` points `authDomain` at `pastejet.vercel.app` for those origins. Production sign-in always uses a full-page redirect through this same-origin handler, so it does not depend on popups or shared third-party storage on phones or desktop. Local development and preview hosts keep the popup-first flow with a redirect fallback.
+
+Both OAuth clients must allow `https://pastejet.vercel.app/__/auth/handler` as a redirect or callback URL:
 
 - Google Cloud Console > APIs & Services > Credentials > OAuth 2.0 Client IDs > the Firebase web client: add `https://pastejet.vercel.app/__/auth/handler` under Authorized redirect URIs.
 - GitHub > Settings > Developer settings > OAuth Apps > the PasteJet app: set Authorization callback URL to `https://pastejet.vercel.app/__/auth/handler`.
