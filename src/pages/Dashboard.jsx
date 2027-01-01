@@ -1,508 +1,788 @@
-
-import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
-import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
-import { Badge } from "../components/ui/badge";
-import { 
-  Eye, 
-  Search, 
-  Calendar, 
-  Globe, 
-  EyeOff, 
-  Lock, 
-  ExternalLink,
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  AlertCircle,
+  Calendar,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  FileText,
+  Globe,
+  Link2,
+  Loader2,
+  Lock,
+  LogIn,
+  LogOut,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
   Trash2,
-  Filter,
-  User,
-  Save,
-  AlertCircle
-} from "lucide-react";
-import { motion } from "framer-motion";
-import { db, auth } from "../firebase";
-import { collection, query, where, getDocs, deleteDoc, doc, setDoc, getDoc } from "firebase/firestore";
-import { updateProfile } from "firebase/auth"; // Add this import for Firebase v9+
-import { isPasswordProtected } from "../lib/passwords";
-import { getUserDisplayName, getUserEmail, isLocalGuest } from "../lib/user";
+  X,
+} from 'lucide-react';
+import { collection, deleteDoc, doc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import { updateProfile } from 'firebase/auth';
+import { auth, db } from '../firebase';
+import { useAuth } from '../context/AuthContext';
+import { Button } from '../components/ui/button';
+import { Card } from '../components/ui/card';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { Badge } from '../components/ui/badge';
+import { isPasswordProtected } from '../lib/passwords';
+import { getLanguageLabel } from '../lib/languages';
+import { formatDate, toDate } from '../lib/dates';
+import { copyToClipboard } from '../lib/clipboard';
+import {
+  getAuthProviderLabel,
+  getUserDisplayName,
+  getUserEmail,
+  getUserInitial,
+  isLocalGuest,
+} from '../lib/user';
+import { cn } from '../lib/utils';
 
-export default function Dashboard({ theme = 'dark', user }) {
-  const [pastes, setPastes] = useState([]);
-  const [filteredPastes, setFilteredPastes] = useState([]);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [filterBy, setFilterBy] = useState("all");
-  const [userDetails, setUserDetails] = useState({
-    displayName: user?.displayName || "",
-    email: user?.email || ""
-  });
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
-  const [error, setError] = useState("");
+const FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'public', label: 'Public' },
+  { value: 'unlisted', label: 'Unlisted' },
+  { value: 'protected', label: 'Protected' },
+];
+
+const LINK_BUTTON_CLASSES =
+  'inline-flex h-8 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-surface-2 px-3 text-[13px] font-medium text-text transition-colors hover:border-border-strong hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+
+function mapPaste(snapshot) {
+  const data = snapshot.data() || {};
+  return {
+    id: snapshot.id,
+    title: typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Untitled paste',
+    language: typeof data.language === 'string' && data.language ? data.language : 'text',
+    visibility: data.visibility === 'unlisted' ? 'unlisted' : 'public',
+    customUrl: typeof data.custom_url === 'string' ? data.custom_url : '',
+    views: Number.isFinite(Number(data.views)) ? Number(data.views) : 0,
+    createdAt: toDate(data.created_date ?? data.created_at),
+    expiresAt: toDate(data.expires_at),
+    protected: isPasswordProtected(data),
+  };
+}
+
+function StatTile({ label, value, loading }) {
+  return (
+    <Card className="p-4">
+      <dt className="font-mono text-[10.5px] font-medium uppercase tracking-[0.16em] text-subtle">{label}</dt>
+      <dd className="mt-2 text-[26px] font-semibold leading-none tracking-tight text-text tabular-nums">
+        {loading ? (
+          <>
+            <span aria-hidden="true" className="inline-block h-6 w-10 animate-pulse rounded bg-surface-3" />
+            <span className="sr-only">Loading</span>
+          </>
+        ) : (
+          value
+        )}
+      </dd>
+    </Card>
+  );
+}
+
+function ListSkeleton() {
+  return (
+    <div aria-hidden="true" className="divide-y divide-border">
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="h-4 w-2/5 animate-pulse rounded bg-surface-2" />
+            <div className="h-3 w-3/5 animate-pulse rounded bg-surface-2" />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="h-8 w-24 animate-pulse rounded-lg bg-surface-2" />
+            <div className="h-8 w-16 animate-pulse rounded-lg bg-surface-2" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EmptyState({ icon: Icon, title, description, children }) {
+  return (
+    <div className="flex flex-col items-center px-6 py-14 text-center">
+      <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-surface-2 text-muted">
+        <Icon className="h-5 w-5" aria-hidden="true" />
+      </span>
+      <h2 className="mt-4 text-base font-semibold tracking-tight text-text">{title}</h2>
+      <p className="mt-1.5 max-w-sm text-[13.5px] leading-relaxed text-muted">{description}</p>
+      {children && <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
+export default function Dashboard() {
+  const { user, isFullAccount, signOut, refreshUser } = useAuth();
   const navigate = useNavigate();
 
-  useEffect(() => {
-    if (user) {
-      saveUserDetails();
-      loadPastes();
-    }
-  }, [user]);
+  const [pastes, setPastes] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('all');
+
+  const [confirmingId, setConfirmingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [copiedId, setCopiedId] = useState(null);
+  const [copyFailedId, setCopyFailedId] = useState(null);
+  const [actionError, setActionError] = useState('');
+
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
+
+  const copyTimerRef = useRef(null);
+  const localGuest = isLocalGuest(user);
+  const canListPastes = Boolean(user) && !localGuest;
+  const userId = user?.uid || '';
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
-    filterPastes();
-  }, [pastes, searchTerm, filterBy]);
+    let active = true;
+    setConfirmingId(null);
+    setActionError('');
+    setLoadError('');
 
-  const saveUserDetails = async () => {
-    if (!user) return;
-    const displayName = getUserDisplayName(user);
-    const email = getUserEmail(user);
-    if (isLocalGuest(user)) {
-      // Local guests have no Firebase session, so there is no users/{uid} doc to write.
-      setUserDetails({ displayName, email });
-      return;
-    }
-    try {
-      const userRef = doc(db, "users", user.uid);
-      const userSnap = await getDoc(userRef);
-      if (!userSnap.exists()) {
-        await setDoc(userRef, {
-          displayName,
-          email,
-          created_at: new Date()
-        });
-      }
-      setUserDetails({ displayName, email });
-    } catch (error) {
-      console.error("Error saving user details:", error);
-      setError("Failed to save user details. Check your permissions and try again.");
-    }
-  };
-
-  const updateUserDetails = async () => {
-    if (!user) return;
-    try {
-      const userRef = doc(db, "users", user.uid);
-      await setDoc(userRef, {
-        displayName: userDetails.displayName,
-        email: userDetails.email,
-        updated_at: new Date()
-      }, { merge: true });
-      // Use the modular updateProfile function
-      await updateProfile(auth.currentUser, { displayName: userDetails.displayName });
-      setIsEditingProfile(false);
-      setError("");
-    } catch (error) {
-      console.error("Error updating user details:", error);
-      setError("Failed to update profile. Check your permissions and try again.");
-    }
-  };
-
-  const loadPastes = async () => {
-    if (!user || isLocalGuest(user)) {
+    if (!canListPastes || !userId) {
       setPastes([]);
-      return;
+      setLoading(false);
+      return () => {
+        active = false;
+      };
     }
-    try {
-      const q = query(collection(db, "pastes"), where("created_by", "==", user.uid));
-      const querySnapshot = await getDocs(q);
-      const userPastes = querySnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data(),
-        created_date: doc.data().created_date?.toDate().toISOString() || new Date().toISOString()
-      }));
-      setPastes(userPastes);
-      setError("");
-    } catch (error) {
-      console.error("Error loading pastes:", error);
-      setError("Failed to load pastes. Check your permissions or try again later.");
-    }
-  };
 
-  const filterPastes = () => {
-    let filtered = pastes;
-    if (searchTerm) {
-      filtered = filtered.filter(paste => 
-        paste.title?.toLowerCase().includes(searchTerm.toLowerCase())
+    setLoading(true);
+    getDocs(query(collection(db, 'pastes'), where('created_by', '==', userId)))
+      .then((snapshot) => {
+        if (!active) return;
+        const rows = snapshot.docs
+          .map(mapPaste)
+          .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+        setPastes(rows);
+        setLoading(false);
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error('Failed to load pastes:', error?.code || error?.message || error);
+        setLoadError('Could not load your pastes. Check your connection and try again.');
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [canListPastes, userId, attempt]);
+
+  const stats = useMemo(
+    () =>
+      pastes.reduce(
+        (accumulator, paste) => {
+          accumulator.total += 1;
+          accumulator.views += paste.views;
+          if (paste.visibility === 'public') accumulator.publicCount += 1;
+          if (paste.protected) accumulator.protectedCount += 1;
+          return accumulator;
+        },
+        { total: 0, views: 0, publicCount: 0, protectedCount: 0 },
+      ),
+    [pastes],
+  );
+
+  const counts = useMemo(
+    () => ({
+      all: stats.total,
+      public: stats.publicCount,
+      unlisted: stats.total - stats.publicCount,
+      protected: stats.protectedCount,
+    }),
+    [stats],
+  );
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return pastes.filter((paste) => {
+      if (filter === 'public' && paste.visibility !== 'public') return false;
+      if (filter === 'unlisted' && paste.visibility !== 'unlisted') return false;
+      if (filter === 'protected' && !paste.protected) return false;
+      if (!term) return true;
+      return [
+        paste.title,
+        paste.language,
+        getLanguageLabel(paste.language),
+        paste.customUrl,
+        paste.id,
+      ].some((value) => String(value).toLowerCase().includes(term));
+    });
+  }, [pastes, filter, search]);
+
+  const viewHref = (paste) => `/view/${encodeURIComponent(paste.customUrl || paste.id)}`;
+
+  const handleCopy = useCallback(async (paste) => {
+    window.clearTimeout(copyTimerRef.current);
+    setCopyFailedId(null);
+    const url = `${window.location.origin}/view/${encodeURIComponent(paste.customUrl || paste.id)}`;
+    try {
+      await copyToClipboard(url);
+      setCopiedId(paste.id);
+      copyTimerRef.current = window.setTimeout(
+        () => setCopiedId((current) => (current === paste.id ? null : current)),
+        2000,
+      );
+    } catch {
+      setCopiedId(null);
+      setCopyFailedId(paste.id);
+      copyTimerRef.current = window.setTimeout(
+        () => setCopyFailedId((current) => (current === paste.id ? null : current)),
+        2500,
       );
     }
-    if (filterBy !== "all") {
-      filtered = filtered.filter(paste => {
-        switch (filterBy) {
-          case "public": return paste.visibility === "public";
-          case "unlisted": return paste.visibility === "unlisted";
-          case "protected": return isPasswordProtected(paste);
-          default: return true;
-        }
-      });
-    }
-    setFilteredPastes(filtered);
-  };
+  }, []);
 
-  const deletePaste = async (pasteId) => {
-    if (!confirm("Are you sure you want to delete this paste?")) return;
+  const handleDelete = async (paste) => {
+    if (deletingId) return;
+    setDeletingId(paste.id);
+    setActionError('');
     try {
-      await deleteDoc(doc(db, "pastes", pasteId));
-      setPastes(pastes.filter(p => p.id !== pasteId));
-      setError("");
+      await deleteDoc(doc(db, 'pastes', paste.id));
+      setPastes((current) => current.filter((item) => item.id !== paste.id));
+      setConfirmingId(null);
+      if (copiedId === paste.id) setCopiedId(null);
     } catch (error) {
-      console.error("Error deleting paste:", error);
-      setError("Failed to delete paste. Check your permissions and try again.");
+      console.error('Failed to delete paste:', error?.code || error?.message || error);
+      setActionError('Could not delete that paste. Check your connection and try again.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
-  const getThemeClasses = () => {
-    switch (theme) {
-      case 'green':
-        return {
-          cardBg: 'bg-white/80 border-emerald-200/50 shadow-emerald-500/10',
-          cardBorder: 'border-emerald-100',
-          cardTitle: 'text-gray-900',
-          cardIcon: 'text-emerald-600',
-          statCard: 'bg-white/80 border-emerald-200/50 shadow-emerald-500/10',
-          statText: 'text-emerald-600',
-          inputBg: 'bg-white/70 border-emerald-200 text-gray-900 placeholder-gray-500 focus:border-emerald-400 focus:ring-emerald-400/20',
-          selectBg: 'bg-white/70 border-emerald-200 text-gray-900',
-          primaryButton: 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 shadow-emerald-500/25',
-          itemBorder: 'border-emerald-200 hover:border-emerald-300',
-          text: 'text-gray-700',
-          mutedText: 'text-gray-600',
-          outlineButton: 'border-emerald-300 text-emerald-700 hover:bg-emerald-50 hover:border-emerald-400',
-          errorText: 'text-red-600'
-        };
-      case 'orange':
-        return {
-          cardBg: 'bg-white/80 border-orange-200/50 shadow-orange-500/10',
-          cardBorder: 'border-orange-100',
-          cardTitle: 'text-gray-900',
-          cardIcon: 'text-orange-600',
-          statCard: 'bg-white/80 border-orange-200/50 shadow-orange-500/10',
-          statText: 'text-orange-600',
-          inputBg: 'bg-white/70 border-orange-200 text-gray-900 placeholder-gray-500 focus:border-orange-400 focus:ring-orange-400/20',
-          selectBg: 'bg-white/70 border-orange-200 text-gray-900',
-          primaryButton: 'bg-gradient-to-r from-orange-500 to-pink-500 hover:from-orange-600 hover:to-pink-600 shadow-orange-500/25',
-          itemBorder: 'border-orange-200 hover:border-orange-300',
-          text: 'text-gray-700',
-          mutedText: 'text-gray-600',
-          outlineButton: 'border-orange-300 text-orange-700 hover:bg-orange-50 hover:border-orange-400',
-          errorText: 'text-red-600'
-        };
-      default: // dark
-        return {
-          cardBg: 'bg-gray-800/50 border-gray-700/50',
-          cardBorder: 'border-gray-700/50',
-          cardTitle: 'text-white',
-          cardIcon: 'text-purple-400',
-          statCard: 'bg-gray-800/50 border-gray-700/50',
-          statText: 'text-purple-400',
-          inputBg: 'bg-gray-900/50 border-gray-600 text-white placeholder-gray-400 focus:border-purple-400 focus:ring-purple-400/20',
-          selectBg: 'bg-gray-900/50 border-gray-600 text-white',
-          primaryButton: 'bg-gradient-to-r from-purple-500 to-blue-500 hover:from-purple-600 hover:to-blue-600 shadow-purple-500/25',
-          itemBorder: 'border-gray-700 hover:border-gray-600',
-          text: 'text-white',
-          mutedText: 'text-gray-400',
-          outlineButton: 'border-gray-600 text-gray-300 hover:bg-gray-800 hover:border-gray-500',
-          errorText: 'text-red-400'
-        };
+  const startEditingProfile = () => {
+    setNameDraft(getUserDisplayName(user));
+    setProfileError('');
+    setEditingProfile(true);
+  };
+
+  const handleSaveProfile = async (event) => {
+    event.preventDefault();
+    const nextName = nameDraft.trim().replace(/\s+/g, ' ');
+    if (!nextName) {
+      setProfileError('Enter a display name.');
+      return;
+    }
+    if (nextName.length > 50) {
+      setProfileError('Keep your display name to 50 characters or fewer.');
+      return;
+    }
+    if (!auth?.currentUser) {
+      setProfileError('Your session has ended. Reload the page and try again.');
+      return;
+    }
+
+    setSavingName(true);
+    setProfileError('');
+    try {
+      await updateProfile(auth.currentUser, { displayName: nextName });
+      // Keep the profile document in sync when rules allow it; the auth
+      // profile above is the source of truth for the interface.
+      try {
+        await setDoc(
+          doc(db, 'users', auth.currentUser.uid),
+          { displayName: nextName, email: auth.currentUser.email || null, updated_at: new Date() },
+          { merge: true },
+        );
+      } catch (error) {
+        console.warn('Profile document was not updated:', error?.code || error?.message || error);
+      }
+      refreshUser();
+      setEditingProfile(false);
+    } catch (error) {
+      console.error('Failed to update profile:', error?.code || error?.message || error);
+      setProfileError('Could not update your name. Try again.');
+    } finally {
+      setSavingName(false);
     }
   };
 
-  const themeClasses = getThemeClasses();
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await signOut();
+    } catch (error) {
+      console.warn('Sign out failed:', error?.code || error);
+    }
+    navigate('/');
+  };
+
+  const goToLogin = () => navigate('/login', { state: { from: '/dashboard' } });
 
   if (!user) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <Card className={`backdrop-blur-md ${themeClasses.cardBg}`}>
-          <CardContent className="text-center p-8 pt-7">
-            <h2 className={`text-xl font-semibold mb-4 ${themeClasses.cardTitle}`}>Login Required</h2>
-            <p className={`mb-6 ${themeClasses.mutedText}`}>You need to be logged in to view your dashboard</p>
-            <Button
-              onClick={() => navigate('/login')}
-              className={`${themeClasses.primaryButton} text-white`}
-            >
-             Login
+      <div className="mx-auto w-full max-w-3xl px-4 py-12 sm:px-6 sm:py-16">
+        <Card className="animate-fade-up">
+          <EmptyState
+            icon={LogIn}
+            title="Sign in to open your dashboard"
+            description="Your dashboard keeps track of the pastes tied to your account. You can keep pasting without an account at any time."
+          >
+            <Button onClick={goToLogin}>
+              <LogIn className="h-4 w-4" aria-hidden="true" />
+              Sign in
             </Button>
-          </CardContent>
+            <Button variant="secondary" onClick={() => navigate('/')}>
+              Back to PasteJet
+            </Button>
+          </EmptyState>
         </Card>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen p-4 md:p-8">
-      <div className="max-w-7xl mx-auto">
-        {/* Error Message */}
-        {error && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="mb-8"
-          >
-            <Card className={`border-2 backdrop-blur-sm bg-red-50/80 border-red-200`}>
-              <CardContent className="p-6 flex items-center space-x-2">
-                <AlertCircle className={`w-5 h-5 ${themeClasses.errorText}`} />
-                <p className={themeClasses.errorText}>{error}</p>
-              </CardContent>
-            </Card>
-          </motion.div>
-        )}
+    <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-accent">Dashboard</p>
+          <h1 className="mt-2 text-[28px] font-semibold leading-tight tracking-tight text-text sm:text-[34px]">
+            Your <span className="font-display text-[1.08em] font-normal italic">pastes</span>
+          </h1>
+          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
+            Track views, copy links and clean up what you no longer need.
+          </p>
+        </div>
+        <Button onClick={() => navigate('/')} className="self-start sm:self-auto">
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          New paste
+        </Button>
+      </div>
 
-        {/* User Profile Section */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mb-8"
-        >
-          <Card className={`backdrop-blur-md ${themeClasses.cardBg}`}>
-            <CardHeader className={`border-b ${themeClasses.cardBorder}`}>
-              <CardTitle className={`flex items-center space-x-2 ${themeClasses.cardTitle}`}>
-                <User className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-                <span>User Profile</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6">
-              {isEditingProfile ? (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <label className={`text-sm ${themeClasses.text}`}>Display Name</label>
-                    <Input
-                      value={userDetails.displayName}
-                      onChange={(e) => setUserDetails({ ...userDetails, displayName: e.target.value })}
-                      className={themeClasses.inputBg}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <label className={`text-sm ${themeClasses.text}`}>Email</label>
-                    <Input
-                      value={userDetails.email}
-                      onChange={(e) => setUserDetails({ ...userDetails, email: e.target.value })}
-                      className={themeClasses.inputBg}
-                      disabled
-                    />
-                  </div>
-                  <div className="flex space-x-2">
-                    <Button
-                      onClick={updateUserDetails}
-                      className={`${themeClasses.primaryButton} text-white`}
-                    >
-                      <Save className="w-4 h-4 mr-2" />
-                      Save
-                    </Button>
-                    <Button
-                      variant="outline"
-                      onClick={() => setIsEditingProfile(false)}
-                      className={themeClasses.outlineButton}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div>
-                    <p className={`text-sm font-medium pt-3 ${themeClasses.text}`}>Name: {userDetails.displayName}</p>
-                    <p className={`text-sm ${themeClasses.mutedText}`}>Email: {userDetails.email}</p>
-                  </div>
-                  <Button
-                    onClick={() => setIsEditingProfile(true)}
-                    className={`${themeClasses.primaryButton} text-white`}
-                  >
-                    Edit Profile
-                  </Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </motion.div>
+      <dl className="mt-7 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <StatTile label="Total pastes" value={stats.total} loading={loading} />
+        <StatTile label="Total views" value={stats.views} loading={loading} />
+        <StatTile label="Public" value={stats.publicCount} loading={loading} />
+        <StatTile label="Protected" value={stats.protectedCount} loading={loading} />
+      </dl>
 
-        {/* Header */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mb-8"
-        >
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-            <div>
-              <h1 className={`text-3xl font-bold mb-2 ${themeClasses.cardTitle}`}>Dashboard</h1>
-              <p className={themeClasses.mutedText}>Manage your pastes and track their performance</p>
-            </div>
-            <Button
-              onClick={() => navigate('/')}
-              className={`${themeClasses.primaryButton} text-white`}
+      <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0">
+          {actionError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-3 text-[13px] leading-relaxed text-danger"
             >
-              Create New Paste
-            </Button>
-          </div>
-        </motion.div>
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 break-words">{actionError}</span>
+              <button
+                type="button"
+                onClick={() => setActionError('')}
+                aria-label="Dismiss error"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-danger/80 hover:bg-danger/10 hover:text-danger"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
-        {/* Stats */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-          className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8"
-        >
-          <Card className={`backdrop-blur-md ${themeClasses.statCard}`}>
-            <CardContent className="p-6 pt-4">
-              <div className="text-center">
-                <h3 className={`text-2xl font-bold ${themeClasses.statText}`}>{pastes.length}</h3>
-                <p className={`text-sm ${themeClasses.mutedText}`}>Total Pastes</p>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className={`backdrop-blur-md ${themeClasses.statCard}`}>
-            <CardContent className="p-6 pt-4">
-              <div className="text-center">
-                <h3 className={`text-2xl font-bold text-blue-500`}>
-                  {pastes.reduce((sum, paste) => sum + (paste.views || 0), 0)}
-                </h3>
-                <p className={`text-sm ${themeClasses.mutedText}`}>Total Views</p>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className={`backdrop-blur-md ${themeClasses.statCard}`}>
-            <CardContent className="p-6 pt-4">
-              <div className="text-center">
-                <h3 className={`text-2xl font-bold text-green-500`}>
-                  {pastes.filter(p => p.visibility === 'public').length}
-                </h3>
-                <p className={`text-sm ${themeClasses.mutedText}`}>Public Pastes</p>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className={`backdrop-blur-md ${themeClasses.statCard}`}>
-            <CardContent className="p-6 pt-4">
-              <div className="text-center">
-                <h3 className={`text-2xl font-bold text-yellow-500`}>
-                  {pastes.filter((p) => isPasswordProtected(p)).length}
-                </h3>
-                <p className={`text-sm ${themeClasses.mutedText}`}>Protected</p>
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
-
-        {/* Filters */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.2 }}
-          className="mb-6"
-        >
-          <Card className={`backdrop-blur-md ${themeClasses.cardBg}`}>
-            <CardContent className="p-6 pt-7">
-              <div className="flex flex-col md:flex-row gap-4">
-                <div className="flex-1">
-                  <div className="relative">
-                    <Search className={`absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 ${themeClasses.mutedText}`} />
-                    <Input
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      placeholder="Search pastes..."
-                      className={`pl-10 ${themeClasses.inputBg}`}
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <Filter className={`w-4 h-4 ${themeClasses.mutedText}`} />
-                  <select
-                    value={filterBy}
-                    onChange={(e) => setFilterBy(e.target.value)}
-                    className={`rounded-md px-3 py-2 ${themeClasses.selectBg} border focus:ring-2`}
+          <Card className="overflow-hidden">
+            <div className="flex flex-col gap-3 border-b border-border bg-surface-2/30 p-4 sm:p-5">
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
+                  aria-hidden="true"
+                />
+                <Input
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search title, language or link"
+                  aria-label="Search pastes"
+                  className="bg-surface pl-9 pr-9"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-subtle transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                   >
-                    <option value="all">All Pastes</option>
-                    <option value="public">Public</option>
-                    <option value="unlisted">Unlisted</option>
-                    <option value="protected">Protected</option>
-                  </select>
-                </div>
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
-            </CardContent>
-          </Card>
-        </motion.div>
 
-        {/* Pastes List */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.3 }}
-        >
-          <Card className={`backdrop-blur-md ${themeClasses.cardBg}`}>
-            <CardHeader className={`border-b ${themeClasses.cardBorder}`}>
-              <CardTitle className={themeClasses.cardTitle}>Your Pastes ({filteredPastes.length})</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {filteredPastes.length === 0 ? (
-                <div className="text-center py-8">
-                  <p className={themeClasses.mutedText}>No pastes found</p>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {filteredPastes.map((paste) => (
-                    <motion.div
-                      key={paste.id}
-                      initial={{ opacity: 0, x: -20 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      className={`border rounded-lg p-4 transition-colors ${themeClasses.itemBorder}`}
+              <div
+                role="group"
+                aria-label="Filter pastes"
+                className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface-2/60 p-1 sm:inline-flex sm:self-start"
+              >
+                {FILTERS.map((option) => {
+                  const active = filter === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setFilter(option.value)}
+                      className={cn(
+                        'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                        active ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text',
+                      )}
                     >
-                      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                        <div className="flex-1">
-                          <h3 className={`font-medium mb-2 ${themeClasses.text}`}>
-                            {paste.title || "Untitled Paste"}
-                          </h3>
-                          <div className={`flex flex-wrap items-center gap-3 text-sm ${themeClasses.mutedText}`}>
-                            <div className="flex items-center space-x-1">
-                              <Calendar className="w-3 h-3" />
-                              <span>{new Date(paste.created_date).toLocaleDateString()}</span>
-                            </div>
-                            <div className="flex items-center space-x-1">
-                              <Eye className="w-3 h-3" />
-                              <span>{paste.views || 0} views</span>
-                            </div>
-                            <Badge variant="outline" className="text-xs">
-                              {paste.language}
-                            </Badge>
-                            <Badge 
-                              variant="outline" 
-                              className={`text-xs flex items-center space-x-1 ${
-                                paste.visibility === 'public' ? 'text-green-600' : 'text-yellow-600'
-                              }`}
-                            >
-                              {paste.visibility === 'public' ? <Globe className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                              <span>{paste.visibility}</span>
-                            </Badge>
-                            {isPasswordProtected(paste) && (
-                              <Badge variant="outline" className="text-xs text-orange-600 flex items-center space-x-1">
-                                <Lock className="w-3 h-3" />
-                                <span>Protected</span>
-                              </Badge>
+                      {option.label}
+                      <span
+                        className={cn(
+                          'tabular-nums text-[11.5px]',
+                          active ? 'text-subtle' : 'text-subtle',
+                        )}
+                      >
+                        {loading ? '' : counts[option.value]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {localGuest ? (
+              <EmptyState
+                icon={LogIn}
+                title="Sign in to keep a dashboard"
+                description="You are using a temporary session on this device, so your pastes are not listed here yet. Sign in to track everything you create."
+              >
+                <Button onClick={goToLogin}>
+                  <LogIn className="h-4 w-4" aria-hidden="true" />
+                  Sign in
+                </Button>
+              </EmptyState>
+            ) : loading ? (
+              <ListSkeleton />
+            ) : loadError ? (
+              <EmptyState icon={AlertCircle} title="Could not load your pastes" description={loadError}>
+                <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}>
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  Try again
+                </Button>
+              </EmptyState>
+            ) : pastes.length === 0 ? (
+              <EmptyState
+                icon={FileText}
+                title="No pastes yet"
+                description="Create your first paste and it will show up here with its link, visibility and view count."
+              >
+                <Button onClick={() => navigate('/')}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Create a paste
+                </Button>
+              </EmptyState>
+            ) : filtered.length === 0 ? (
+              <EmptyState
+                icon={Search}
+                title="No matches"
+                description="Nothing here matches your search and filter. Try a different term or show everything."
+              >
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSearch('');
+                    setFilter('all');
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </EmptyState>
+            ) : (
+              <ul className="divide-y divide-border">
+                {filtered.map((paste) => {
+                  const href = viewHref(paste);
+                  const expired = Boolean(paste.expiresAt && paste.expiresAt.getTime() <= Date.now());
+                  const confirming = confirmingId === paste.id;
+                  const deleting = deletingId === paste.id;
+                  const copied = copiedId === paste.id;
+                  const copyFailed = copyFailedId === paste.id;
+
+                  return (
+                    <li
+                      key={paste.id}
+                      className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-surface-2/30 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                          <Link
+                            to={href}
+                            className="min-w-0 break-words text-[15px] font-medium leading-snug text-text underline-offset-4 transition-colors hover:text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                          >
+                            {paste.title}
+                          </Link>
+                          <Badge variant="secondary">
+                            {paste.visibility === 'unlisted' ? (
+                              <EyeOff className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <Globe className="h-3 w-3" aria-hidden="true" />
                             )}
-                          </div>
+                            {paste.visibility === 'unlisted' ? 'Unlisted' : 'Public'}
+                          </Badge>
+                          {paste.protected && (
+                            <Badge variant="warning">
+                              <Lock className="h-3 w-3" aria-hidden="true" />
+                              Protected
+                            </Badge>
+                          )}
+                          {expired && <Badge variant="danger">Expired</Badge>}
                         </div>
-                        <div className="flex items-center space-x-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => navigate(`/view/${paste.custom_url || paste.id}`)}
-                            className={`border-2 ${themeClasses.outlineButton}`}
-                          >
-                            <ExternalLink className="w-4 h-4 mr-2" />
-                            View
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => deletePaste(paste.id)}
-                            className="border-red-600 text-red-400 hover:bg-red-600/20"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </Button>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[12.5px] text-muted">
+                          {paste.createdAt && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Calendar className="h-3.5 w-3.5 text-subtle" aria-hidden="true" />
+                              {formatDate(paste.createdAt)}
+                            </span>
+                          )}
+                          <span className="inline-flex items-center gap-1.5">
+                            <Eye className="h-3.5 w-3.5 text-subtle" aria-hidden="true" />
+                            {paste.views} {paste.views === 1 ? 'view' : 'views'}
+                          </span>
+                          <span>{getLanguageLabel(paste.language)}</span>
+                          {paste.expiresAt && !expired && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Calendar className="h-3.5 w-3.5 text-subtle" aria-hidden="true" />
+                              Expires {formatDate(paste.expiresAt)}
+                            </span>
+                          )}
+                          {paste.customUrl && (
+                            <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11.5px]">
+                              <Link2 className="h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden="true" />
+                              <span className="truncate">/view/{paste.customUrl}</span>
+                            </span>
+                          )}
                         </div>
                       </div>
-                    </motion.div>
-                  ))}
-                </div>
-              )}
-            </CardContent>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {confirming ? (
+                          <>
+                            <span className="mr-1 text-[12.5px] text-muted">Delete this paste?</span>
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              onClick={() => handleDelete(paste)}
+                              disabled={deleting}
+                            >
+                              {deleting ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              Delete
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConfirmingId(null)}
+                              disabled={deleting}
+                            >
+                              Cancel
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleCopy(paste)}
+                              aria-live="polite"
+                              className={cn(
+                                'px-2.5',
+                                copied && 'text-success hover:text-success',
+                                copyFailed && 'text-danger hover:text-danger',
+                              )}
+                            >
+                              {copied ? (
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : copyFailed ? (
+                                <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              {copied ? 'Copied' : copyFailed ? 'Copy failed' : 'Copy link'}
+                            </Button>
+                            <Link to={href} className={LINK_BUTTON_CLASSES}>
+                              Open
+                            </Link>
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              onClick={() => {
+                                setActionError('');
+                                setConfirmingId(paste.id);
+                              }}
+                              aria-label={`Delete ${paste.title}`}
+                              title="Delete paste"
+                              className="text-muted hover:bg-danger/10 hover:text-danger"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </Card>
-        </motion.div>
+
+          {!loading && !loadError && pastes.length > 0 && (
+            <p className="mt-3 px-1 text-[12.5px] text-subtle" aria-live="polite">
+              Showing {filtered.length} of {pastes.length} {pastes.length === 1 ? 'paste' : 'pastes'}.
+            </p>
+          )}
+        </div>
+
+        <aside className="space-y-4">
+          <Card className="p-5">
+            {isFullAccount ? (
+              <>
+                <div className="flex items-start gap-3">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-surface-2 text-sm font-semibold text-text"
+                  >
+                    {getUserInitial(user)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-text">{getUserDisplayName(user)}</p>
+                    <p className="truncate text-[12.5px] text-muted">{getUserEmail(user)}</p>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex items-center gap-2">
+                  <Badge variant="secondary">{getAuthProviderLabel(user)}</Badge>
+                </div>
+
+                <div className="mt-4 border-t border-border pt-4">
+                  {editingProfile ? (
+                    <form onSubmit={handleSaveProfile} className="space-y-2.5" noValidate>
+                      <Label htmlFor="display-name">Display name</Label>
+                      <Input
+                        id="display-name"
+                        value={nameDraft}
+                        onChange={(event) => {
+                          setNameDraft(event.target.value);
+                          if (profileError) setProfileError('');
+                        }}
+                        maxLength={50}
+                        autoComplete="name"
+                        aria-invalid={Boolean(profileError)}
+                        aria-describedby={profileError ? 'display-name-error' : undefined}
+                        autoFocus
+                      />
+                      {profileError && (
+                        <p
+                          id="display-name-error"
+                          role="alert"
+                          className="flex items-start gap-1.5 text-[12.5px] leading-relaxed text-danger"
+                        >
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{profileError}</span>
+                        </p>
+                      )}
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <Button type="submit" size="sm" disabled={savingName}>
+                          {savingName ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          Save
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setEditingProfile(false);
+                            setProfileError('');
+                          }}
+                          disabled={savingName}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button variant="secondary" size="sm" onClick={startEditingProfile}>
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        Edit name
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={handleSignOut} disabled={signingOut}>
+                        {signingOut ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        Sign out
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface-2 text-muted">
+                  <LogIn className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <h2 className="mt-3 text-sm font-semibold text-text">Keep your work with you</h2>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
+                  You are using PasteJet without an account. Your pastes are saved in this browser. Sign in to
+                  keep them across devices and open private CodeLab rooms. Anything you made here stays yours.
+                </p>
+                <Button size="sm" className="mt-4" onClick={goToLogin}>
+                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sign in
+                </Button>
+              </>
+            )}
+          </Card>
+
+          <Card className="p-5">
+            <h2 className="text-sm font-semibold text-text">Quick links</h2>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
+              Jump straight to the other tools.
+            </p>
+            <div className="mt-3 flex flex-col gap-1">
+              <Link
+                to="/"
+                className="flex items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+              >
+                Paste
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+              <Link
+                to="/clipboard"
+                className="flex items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+              >
+                Clipboard
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          </Card>
+        </aside>
       </div>
     </div>
   );
