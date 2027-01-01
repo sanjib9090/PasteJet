@@ -22,12 +22,11 @@ import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
 import { copyToClipboard } from '../lib/clipboard';
+import { generateCode, isCompleteCode } from '../lib/codes';
 import { formatDateTime, toDate } from '../lib/dates';
 import { isLocalGuest } from '../lib/user';
 import { cn } from '../lib/utils';
 
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const CODE_PATTERN = /^[A-Z0-9]{6}$/;
 const MAX_CLIPBOARD_BYTES = 900_000;
 const LOCAL_HISTORY_KEY = 'pastejet.clipboard.local.v1';
 const LOCAL_HISTORY_LIMIT = 30;
@@ -74,16 +73,6 @@ function detectDeviceName() {
 
 function isMobileDevice(name) {
   return /iPhone|iPad|iPod|Android/i.test(name || '');
-}
-
-function generateCode() {
-  const bytes = new Uint8Array(6);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  return Array.from(bytes, (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('');
 }
 
 function readLocalHistory() {
@@ -394,7 +383,7 @@ function ClipboardPage() {
     setRetrieveResult(null);
 
     const code = retrieveId.trim().toUpperCase();
-    if (!CODE_PATTERN.test(code)) {
+    if (!isCompleteCode(code)) {
       setRetrieveError('Enter the 6-character code.');
       return;
     }
@@ -453,7 +442,7 @@ function ClipboardPage() {
     setViewCopied(false);
 
     const code = viewId.trim().toUpperCase();
-    if (!CODE_PATTERN.test(code)) {
+    if (!isCompleteCode(code)) {
       setViewError('Enter the 6-character code.');
       return;
     }
@@ -520,8 +509,8 @@ function ClipboardPage() {
     return recent.length === 1 ? '1 clipboard' : `${recent.length} clipboards`;
   }, [recent.length, recentLoading]);
 
-  const retrieveValid = CODE_PATTERN.test(retrieveId.trim().toUpperCase());
-  const viewValid = CODE_PATTERN.test(viewId.trim().toUpperCase());
+  const retrieveValid = isCompleteCode(retrieveId);
+  const viewValid = isCompleteCode(viewId);
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10">

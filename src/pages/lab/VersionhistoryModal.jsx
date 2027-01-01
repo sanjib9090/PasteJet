@@ -1,82 +1,138 @@
-import React from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Card, CardHeader, CardTitle, CardContent } from "../../components/ui/card";
-import { Button } from "../../components/ui/button";
-import { History } from "lucide-react";
+import React, { useState } from 'react';
+import { AlertCircle, History, Loader2, RotateCcw, Save } from 'lucide-react';
+import { Modal } from '../../components/ui/modal';
+import { Button } from '../../components/ui/button';
+import { formatDateTime } from '../../lib/dates';
 
 export default function VersionHistoryModal({
-  showVersionHistory,
-  setShowVersionHistory,
-  versionHistory,
-  restoreVersion,
-  saveVersion,
-  currentRoom,
-  user,
-  theme,
-  themeClasses
+  open,
+  onClose,
+  versions,
+  isOwner,
+  onSaveVersion,
+  onRestore,
 }) {
+  const [saving, setSaving] = useState(false);
+  const [restoringId, setRestoringId] = useState('');
+  const [error, setError] = useState('');
+
+  const busy = saving || Boolean(restoringId);
+
+  const handleSave = async () => {
+    if (busy) return;
+    setSaving(true);
+    setError('');
+    try {
+      await onSaveVersion();
+    } catch (saveError) {
+      setError(saveError?.message || 'Could not save a version right now. Try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRestore = async (version) => {
+    if (busy) return;
+    setRestoringId(version.id);
+    setError('');
+    try {
+      await onRestore(version);
+    } catch (restoreError) {
+      setError(restoreError?.message || 'Could not restore that version. Try again.');
+    } finally {
+      setRestoringId('');
+    }
+  };
+
   return (
-    <AnimatePresence>
-      {showVersionHistory && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 sm:p-6 z-50"
-        >
-          <Card className={`w-full max-w-lg backdrop-blur-md ${themeClasses.cardBg}`}>
-            <CardHeader>
-              <CardTitle className={`flex items-center space-x-2 ${themeClasses.cardTitle}`}>
-                <History className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-                <span>Version History</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {versionHistory.length === 0 ? (
-                <p className={`text-sm ${themeClasses.subtitleColor}`}>No versions saved yet.</p>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Version history"
+      description="Saved snapshots of the room code."
+      size="lg"
+      footer={
+        <>
+          {isOwner && (
+            <Button onClick={handleSave} disabled={busy}>
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
-                <div className="space-y-2 max-h-[400px] overflow-y-auto">
-                  {versionHistory.map((version) => (
-                    <div key={version.id} className="flex items-center justify-between p-2 rounded-lg bg-gray-900/30">
-                      <div>
-                        <p className={`text-sm ${themeClasses.cardTitle}`}>
-                          Saved by {version.saved_by}
-                        </p>
-                        <p className={`text-xs ${themeClasses.subtitleColor}`}>
-                          {new Date(version.timestamp).toLocaleString()}
-                        </p>
-                      </div>
-                      {currentRoom.created_by === user.email && (
-                        <Button
-                          onClick={() => restoreVersion(version)}
-                          className={`px-4 py-1 text-sm ${themeClasses.primaryButton} text-white`}
-                        >
-                          Restore
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                <Save className="h-4 w-4" aria-hidden="true" />
               )}
-              <div className="flex gap-3">
-                <Button
-                  onClick={saveVersion}
-                  disabled={currentRoom.created_by !== user.email}
-                  className={`flex-1 px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg`}
+              {saving ? 'Saving version' : 'Save version'}
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {!isOwner && (
+          <p className="rounded-lg border border-border bg-surface-2/60 px-3 py-2 text-[12px] leading-relaxed text-muted">
+            Only the room owner can save or restore versions.
+          </p>
+        )}
+
+        {error && (
+          <p
+            role="alert"
+            className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger"
+          >
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {error}
+          </p>
+        )}
+
+        {versions.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center">
+            <History className="mx-auto h-5 w-5 text-subtle" aria-hidden="true" />
+            <p className="mt-2 text-[13px] font-medium text-text">No saved versions yet</p>
+            <p className="mt-1 text-[12px] text-muted">
+              The owner can save a snapshot at any time. One is also saved automatically every five minutes while editing.
+            </p>
+          </div>
+        ) : (
+          <ul className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
+            {versions.map((version) => {
+              const restoring = restoringId === version.id;
+              return (
+                <li
+                  key={version.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/50 px-3 py-2.5"
                 >
-                  Save Version
-                </Button>
-                <Button
-                  onClick={() => setShowVersionHistory(false)}
-                  className={`flex-1 px-4 py-2 text-sm ${themeClasses.outlineButton}`}
-                >
-                  Close
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
-      )}
-    </AnimatePresence>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-text">
+                      {formatDateTime(version.timestamp) || 'Saved version'}
+                    </p>
+                    <p className="truncate text-[12px] text-muted">
+                      Saved by {version.saved_by || 'a member'}
+                    </p>
+                  </div>
+                  {isOwner && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleRestore(version)}
+                      disabled={busy}
+                      className="shrink-0"
+                    >
+                      {restoring ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {restoring ? 'Restoring' : 'Restore'}
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </Modal>
   );
 }

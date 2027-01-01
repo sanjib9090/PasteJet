@@ -1,772 +1,861 @@
-import React, { useState, useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Card, CardHeader, CardTitle, CardContent } from "../../components/ui/card";
-import { Button } from "../../components/ui/button";
-import { Mic, MicOff, Phone, PhoneOff, Users, Volume2, Settings } from "lucide-react";
-import { db } from "../../firebase";
-import { collection, doc, setDoc, onSnapshot, query, where, deleteDoc, addDoc, getDocs, getDoc, updateDoc, arrayUnion, arrayRemove } from "firebase/firestore";
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Mic, MicOff, Phone, PhoneOff, Settings, Volume2 } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { Button } from '../../components/ui/button';
+import { Modal } from '../../components/ui/modal';
+import { db } from '../../firebase';
+import {
+  addDoc,
+  arrayRemove,
+  arrayUnion,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 
-export default function AudioChat({ roomId, userId, theme, themeClasses }) {
+const ICE_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+  ],
+  iceCandidatePoolSize: 10,
+};
+
+// Presence heartbeats run every 30 seconds; users who stop sending them drop
+// off the participant list after this window.
+const PRESENCE_FRESH_MS = 75_000;
+
+function formatDuration(totalSeconds) {
+  const safe = Math.max(0, Number(totalSeconds) || 0);
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+function micErrorMessage(error) {
+  const name = error?.name || '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+    return 'Microphone access was blocked. Allow microphone permission in your browser and try again.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'No microphone was found on this device.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Your microphone is in use by another app.';
+  }
+  return 'Could not start audio. Check your microphone and try again.';
+}
+
+function isFreshPresence(data) {
+  if (typeof data?.lastActive !== 'number') return true;
+  return Date.now() - data.lastActive < PRESENCE_FRESH_MS;
+}
+
+export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
   const [isAudioActive, setIsAudioActive] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
-  const [error, setError] = useState(null);
+  const [forcedMuted, setForcedMuted] = useState(false);
+  const [error, setError] = useState('');
   const [activeConnections, setActiveConnections] = useState([]);
-  const [isAdmin, setIsAdmin] = useState(false);
   const [activeUsers, setActiveUsers] = useState([]);
   const [mutedUsers, setMutedUsers] = useState([]);
-  const [forcedMuted, setForcedMuted] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
   const [volumes, setVolumes] = useState({});
   const [showManageModal, setShowManageModal] = useState(false);
+  const [manageError, setManageError] = useState('');
+  const [manageBusy, setManageBusy] = useState(false);
+
   const localAudioRef = useRef(null);
-  const remoteAudioRefs = useRef({});
-  const peerConnectionsRef = useRef({});
+  const remoteAudiosRef = useRef({});
+  const peersRef = useRef({});
   const localStreamRef = useRef(null);
   const initiatedCallsRef = useRef(new Set());
   const candidateQueueRef = useRef({});
   const callStartTimeRef = useRef(null);
+  const isAudioActiveRef = useRef(false);
+  const forcedMutedRef = useRef(false);
+  const mutedUsersRef = useRef([]);
+  const volumesRef = useRef({});
+  const activeSessionRef = useRef(0);
 
-  const configuration = {
-    iceServers: [
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" },
-    ],
-    iceCandidatePoolSize: 10,
-  };
-
-  useEffect(() => {
-    if (!userId) {
-      setError("User ID is missing. Please sign in again.");
-      return;
-    }
-
-    console.log("AudioChat useEffect - roomId:", roomId, "userId:", userId);
-
-    let unsubscribePresence, unsubscribeSignaling, unsubscribeRoom;
-
-    // Check if user is admin
-    getDoc(doc(db, "rooms", roomId)).then((docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (data.created_by === userId) {
-          setIsAdmin(true);
-        }
+  const teardownAudio = useCallback(
+    ({ updatePresence = true } = {}) => {
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((track) => track.stop());
+        localStreamRef.current = null;
       }
-    }).catch((err) => {
-      setError("Failed to fetch room data: " + err.message);
-      console.error("Room fetch error:", err);
-    });
-
-    // Listen for mutedUsers updates
-    unsubscribeRoom = onSnapshot(doc(db, "rooms", roomId), (doc) => {
-      const data = doc.data();
-      setMutedUsers(data.mutedUsers || []);
-      if (data.mutedUsers?.includes(userId)) {
-        setForcedMuted(true);
-        if (localStreamRef.current) {
-          localStreamRef.current.getAudioTracks().forEach((track) => {
-            track.enabled = false;
-          });
-          setIsMuted(true);
-        }
-      } else {
-        setForcedMuted(false);
-      }
-    }, (err) => {
-      setError("Failed to listen to room data: " + err.message);
-      console.error("Room snapshot error:", err);
-    });
-
-    const presenceRef = doc(db, "rooms", roomId, "presence", userId);
-    console.log("Setting presence for userId:", userId);
-    setDoc(presenceRef, { lastActive: Date.now(), userId, audioActive: false, displayName: userId }, { merge: true }).catch((err) => {
-      setError("Failed to set presence: " + err.message);
-      console.error("Presence set error:", err);
-    });
-
-    const presenceInterval = setInterval(() => {
-      console.log("Updating presence for userId:", userId);
-      setDoc(presenceRef, { lastActive: Date.now() }, { merge: true }).catch((err) => {
-        setError("Failed to update presence: " + err.message);
-        console.error("Presence update error:", err);
-      });
-    }, 30000);
-
-    unsubscribePresence = onSnapshot(
-      collection(db, "rooms", roomId, "presence"),
-      (snapshot) => {
-        console.log("Presence snapshot received for roomId:", roomId, "changes:", snapshot.docChanges().length);
-        const users = [];
-        snapshot.forEach((doc) => {
-          const data = doc.data();
-          if (doc.id !== userId) {
-            users.push({ id: doc.id, ...data });
-          }
-        });
-        setActiveUsers(users);
-        snapshot.docChanges().forEach((change) => {
-          const remoteUserId = change.doc.id;
-          const remoteData = change.doc.data();
-          console.log("Presence change:", change.type, "remoteUserId:", remoteUserId, "remoteAudioActive:", remoteData.audioActive);
-          if (remoteUserId !== userId && isAudioActive && remoteData.audioActive && !initiatedCallsRef.current.has(remoteUserId)) {
-            console.log("Initiating call to:", remoteUserId);
-            initiatedCallsRef.current.add(remoteUserId);
-            initiateCall(remoteUserId);
-          }
-        });
-      },
-      (err) => {
-        setError("Failed to listen to presence: " + err.message);
-        console.error("Presence snapshot error:", err);
-      }
-    );
-
-    const signalingQuery = query(
-      collection(db, "rooms", roomId, "signaling"),
-      where("to", "==", userId)
-    );
-    unsubscribeSignaling = onSnapshot(signalingQuery, (snapshot) => {
-      console.log("Signaling snapshot received for userId:", userId, "changes:", snapshot.docChanges().length);
-      snapshot.docChanges().forEach(async (change) => {
-        if (change.type === "added") {
-          const { type, from, data } = change.doc.data();
-          console.log("Signaling message:", type, "from:", from, "data:", data);
-          if (from === userId) {
-            console.log("Ignoring signaling message from self");
-            return;
-          }
-
-          try {
-            let peerConnection = peerConnectionsRef.current[from];
-            if (!peerConnection) {
-              console.log("Creating new peer connection for:", from);
-              peerConnection = new RTCPeerConnection(configuration);
-              peerConnectionsRef.current[from] = peerConnection;
-              candidateQueueRef.current[from] = candidateQueueRef.current[from] || [];
-              setupPeerConnection(peerConnection, from);
-              if (localStreamRef.current) {
-                localStreamRef.current.getTracks().forEach((track) => {
-                  console.log("Adding track to peer connection for:", from, "track:", track);
-                  peerConnection.addTrack(track, localStreamRef.current);
-                });
-              } else if (type === "offer") {
-                console.log("No local stream, starting audio for offer from:", from);
-                await startAudio();
-              }
-            }
-
-            if (type === "offer") {
-              console.log("Processing offer from:", from, "signalingState:", peerConnection.signalingState);
-              if (peerConnection.signalingState !== "stable") {
-                console.warn("Ignoring offer in non-stable state:", peerConnection.signalingState);
-                return;
-              }
-
-              await peerConnection.setRemoteDescription(new RTCSessionDescription(data));
-              if (candidateQueueRef.current[from]?.length > 0) {
-                console.log("Applying queued candidates for:", from, "count:", candidateQueueRef.current[from].length);
-                for (const candidateData of candidateQueueRef.current[from]) {
-                  await peerConnection.addIceCandidate(new RTCIceCandidate(candidateData.candidate));
-                  console.log("Applied queued candidate for:", from, "candidate:", candidateData.candidate);
-                  await deleteDoc(doc(db, "rooms", roomId, "signaling", candidateData.docId));
-                }
-                candidateQueueRef.current[from] = [];
-              }
-
-              const answer = await peerConnection.createAnswer();
-              await peerConnection.setLocalDescription(answer);
-
-              console.log("Sending answer to:", from);
-              await addDoc(collection(db, "rooms", roomId, "signaling"), {
-                type: "answer",
-                from: userId,
-                to: from,
-                data: { sdp: answer.sdp, type: answer.type },
-                timestamp: Date.now(),
-              });
-
-              console.log("Deleting processed offer:", change.doc.id);
-              await deleteDoc(change.doc.ref);
-            } else if (type === "answer") {
-              console.log("Processing answer from:", from, "signalingState:", peerConnection.signalingState);
-              if (peerConnection.signalingState !== "have-local-offer") {
-                console.warn("Ignoring answer in wrong state:", peerConnection.signalingState);
-                return;
-              }
-              await peerConnection.setRemoteDescription(new RTCSessionDescription(data));
-              if (candidateQueueRef.current[from]?.length > 0) {
-                console.log("Applying queued candidates for:", from, "count:", candidateQueueRef.current[from].length);
-                for (const candidateData of candidateQueueRef.current[from]) {
-                  await peerConnection.addIceCandidate(new RTCIceCandidate(candidateData.candidate));
-                  console.log("Applied queued candidate for:", from, "candidate:", candidateData.candidate);
-                  await deleteDoc(doc(db, "rooms", roomId, "signaling", candidateData.docId));
-                }
-                candidateQueueRef.current[from] = [];
-              }
-              console.log("Deleting processed answer:", change.doc.id);
-              await deleteDoc(change.doc.ref);
-            } else if (type === "candidate") {
-              if (peerConnection && data) {
-                if (!peerConnection.remoteDescription) {
-                  console.log("Queuing ICE candidate for:", from, "candidate:", data);
-                  candidateQueueRef.current[from] = candidateQueueRef.current[from] || [];
-                  candidateQueueRef.current[from].push({ candidate: data, docId: change.doc.id });
-                } else {
-                  console.log("Adding ICE candidate from:", from, "candidate:", data);
-                  try {
-                    await peerConnection.addIceCandidate(new RTCIceCandidate(data));
-                    console.log("Deleting processed candidate:", change.doc.id);
-                    await deleteDoc(change.doc.ref);
-                  } catch (err) {
-                    setError("Failed to add ICE candidate: " + err.message);
-                    console.error("ICE candidate error:", err);
-                  }
-                }
-              }
-            }
-          } catch (err) {
-            setError(`Failed to process ${type}: ${err.message}`);
-            console.error(`Signaling error for ${type}:`, err);
-          }
-        }
-      });
-    }, (err) => {
-      setError("Failed to listen to signaling: " + err.message);
-      console.error("Signaling snapshot error:", err);
-    });
-
-    return () => {
-      console.log("Cleaning up AudioChat for userId:", userId);
-      clearInterval(presenceInterval);
-      deleteDoc(presenceRef).catch((err) => {
-        console.error("Failed to delete presence:", err);
-      });
-      if (isAudioActive) {
-        stopAudio();
-      }
-      unsubscribePresence && unsubscribePresence();
-      unsubscribeSignaling && unsubscribeSignaling();
-      unsubscribeRoom && unsubscribeRoom();
-    };
-  }, [roomId, userId]);
-
-  // Track call duration
-  useEffect(() => {
-    let timer;
-    if (isAudioActive) {
-      callStartTimeRef.current = Date.now();
-      timer = setInterval(() => {
-        setCallDuration(Math.floor((Date.now() - callStartTimeRef.current) / 1000));
-      }, 1000);
-    }
-    return () => clearInterval(timer);
-  }, [isAudioActive]);
-
-  const setupPeerConnection = (peerConnection, remoteUserId) => {
-    if (!peerConnection) {
-      console.error("Peer connection not initialized for:", remoteUserId);
-      return;
-    }
-
-    peerConnection.onicecandidate = async (event) => {
-      if (event.candidate) {
-        console.log("Sending ICE candidate from userId:", userId, "to:", remoteUserId);
+      Object.values(peersRef.current).forEach((pc) => {
         try {
-          const candidateData = {
-            candidate: event.candidate.candidate,
-            sdpMid: event.candidate.sdpMid,
-            sdpMLineIndex: event.candidate.sdpMLineIndex,
-            usernameFragment: event.candidate.usernameFragment,
-          };
-          await addDoc(collection(db, "rooms", roomId, "signaling"), {
-            type: "candidate",
+          pc.onicecandidate = null;
+          pc.ontrack = null;
+          pc.oniceconnectionstatechange = null;
+          pc.close();
+        } catch {
+          // Connection already closed.
+        }
+      });
+      peersRef.current = {};
+      Object.values(remoteAudiosRef.current).forEach((audio) => {
+        try {
+          audio.pause();
+          audio.srcObject = null;
+        } catch {
+          // Audio element already released.
+        }
+      });
+      remoteAudiosRef.current = {};
+      candidateQueueRef.current = {};
+      initiatedCallsRef.current.clear();
+      if (localAudioRef.current) localAudioRef.current.srcObject = null;
+      callStartTimeRef.current = null;
+
+      isAudioActiveRef.current = false;
+      setIsAudioActive(false);
+      setIsMuted(false);
+      setActiveConnections([]);
+      volumesRef.current = {};
+      setVolumes({});
+      setCallDuration(0);
+      setShowManageModal(false);
+      setManageBusy(false);
+      setManageError('');
+      setError('');
+
+      if (updatePresence && roomId && userId) {
+        setDoc(
+          doc(db, 'rooms', roomId, 'presence', userId),
+          { audioActive: false, lastActive: Date.now() },
+          { merge: true },
+        ).catch((err) => console.warn('Could not update audio presence', err));
+      }
+    },
+    [roomId, userId],
+  );
+
+  const setupPeerConnection = useCallback(
+    (pc, remoteUserId) => {
+      pc.onicecandidate = async (event) => {
+        if (!event.candidate) return;
+        try {
+          await addDoc(collection(db, 'rooms', roomId, 'signaling'), {
+            type: 'candidate',
             from: userId,
             to: remoteUserId,
-            data: candidateData,
+            data: {
+              candidate: event.candidate.candidate,
+              sdpMid: event.candidate.sdpMid,
+              sdpMLineIndex: event.candidate.sdpMLineIndex,
+              usernameFragment: event.candidate.usernameFragment,
+            },
             timestamp: Date.now(),
           });
         } catch (err) {
-          setError("Failed to send ICE candidate: " + err.message);
-          console.error("ICE candidate send error:", err);
+          console.warn('Could not send ICE candidate', err);
         }
-      }
-    };
+      };
 
-    peerConnection.ontrack = (event) => {
-      console.log("Received remote track for userId:", userId, "from:", remoteUserId, "streams:", event.streams.length);
-      if (event.streams[0]) {
-        if (!remoteAudioRefs.current[remoteUserId]) {
-          remoteAudioRefs.current[remoteUserId] = new Audio();
-          remoteAudioRefs.current[remoteUserId].autoPlay = true;
-          remoteAudioRefs.current[remoteUserId].volume = volumes[remoteUserId] || 1.0;
+      pc.ontrack = (event) => {
+        const stream = event.streams?.[0];
+        if (!stream) return;
+        let audio = remoteAudiosRef.current[remoteUserId];
+        if (!audio) {
+          audio = new Audio();
+          audio.autoplay = true;
+          remoteAudiosRef.current[remoteUserId] = audio;
         }
-        remoteAudioRefs.current[remoteUserId].srcObject = event.streams[0];
-        remoteAudioRefs.current[remoteUserId].play().catch((err) => {
-          setError("Failed to play remote audio: " + err.message);
-          console.error("Remote audio play error:", err);
+        audio.volume = volumesRef.current[remoteUserId] ?? 1;
+        audio.srcObject = stream;
+        audio.play().catch((err) => {
+          console.warn('Could not play remote audio', err);
+          setError('Your browser blocked remote audio. Click Start audio or interact with the page to allow playback.');
         });
-        setActiveConnections((prev) => [...new Set([...prev, remoteUserId])]);
-      }
-    };
+        setActiveConnections((prev) =>
+          prev.includes(remoteUserId) ? prev : [...prev, remoteUserId],
+        );
+      };
 
-    peerConnection.oniceconnectionstatechange = () => {
-      const state = peerConnection.iceConnectionState;
-      console.log("ICE connection state for userId:", userId, "remoteUserId:", remoteUserId, "state:", state);
-      if (["disconnected", "failed", "closed"].includes(state)) {
-        if (remoteAudioRefs.current[remoteUserId]) {
-          remoteAudioRefs.current[remoteUserId].srcObject = null;
-          delete remoteAudioRefs.current[remoteUserId];
+      pc.oniceconnectionstatechange = () => {
+        if (peersRef.current[remoteUserId] !== pc) return;
+        const state = pc.iceConnectionState;
+        if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+          console.warn(`Audio connection ${state}`, remoteUserId);
+          const audio = remoteAudiosRef.current[remoteUserId];
+          if (audio) {
+            try {
+              audio.pause();
+              audio.srcObject = null;
+            } catch {
+              // Ignore release errors.
+            }
+            delete remoteAudiosRef.current[remoteUserId];
+          }
+          try {
+            pc.close();
+          } catch {
+            // Already closed.
+          }
+          delete peersRef.current[remoteUserId];
+          delete candidateQueueRef.current[remoteUserId];
+          initiatedCallsRef.current.delete(remoteUserId);
+          delete volumesRef.current[remoteUserId];
+          setActiveConnections((prev) => prev.filter((id) => id !== remoteUserId));
+          setVolumes((prev) => {
+            if (!(remoteUserId in prev)) return prev;
+            const next = { ...prev };
+            delete next[remoteUserId];
+            return next;
+          });
+        } else if (state === 'connected') {
+          setActiveConnections((prev) =>
+            prev.includes(remoteUserId) ? prev : [...prev, remoteUserId],
+          );
         }
-        setError(`ICE connection ${state} for ${remoteUserId}`);
-        console.warn("ICE connection issue:", state, "for:", remoteUserId);
-        delete peerConnectionsRef.current[remoteUserId];
-        delete candidateQueueRef.current[remoteUserId];
+      };
+    },
+    [roomId, userId],
+  );
+
+  const flushQueuedCandidates = useCallback(
+    async (pc, remoteUserId) => {
+      const queue = candidateQueueRef.current[remoteUserId] || [];
+      candidateQueueRef.current[remoteUserId] = [];
+      for (const entry of queue) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(entry.candidate));
+        } catch (err) {
+          console.warn('Could not apply ICE candidate', err);
+        }
+        try {
+          await deleteDoc(entry.ref ?? doc(db, 'rooms', roomId, 'signaling', entry.docId));
+        } catch (err) {
+          console.warn('Could not clear ICE candidate', err);
+        }
+      }
+    },
+    [roomId],
+  );
+
+  const initiateCall = useCallback(
+    async (remoteUserId) => {
+      try {
+        let pc = peersRef.current[remoteUserId];
+        if (!pc || pc.signalingState === 'closed') {
+          pc = new RTCPeerConnection(ICE_CONFIG);
+          peersRef.current[remoteUserId] = pc;
+          candidateQueueRef.current[remoteUserId] = candidateQueueRef.current[remoteUserId] || [];
+          setupPeerConnection(pc, remoteUserId);
+          if (localStreamRef.current) {
+            localStreamRef.current.getTracks().forEach((track) => {
+              pc.addTrack(track, localStreamRef.current);
+            });
+          }
+        } else if (pc.signalingState !== 'stable') {
+          return;
+        }
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await addDoc(collection(db, 'rooms', roomId, 'signaling'), {
+          type: 'offer',
+          from: userId,
+          to: remoteUserId,
+          data: { sdp: offer.sdp, type: offer.type },
+          timestamp: Date.now(),
+        });
+      } catch (err) {
+        console.warn('Could not start audio call', err);
         initiatedCallsRef.current.delete(remoteUserId);
-        setActiveConnections((prev) => prev.filter((id) => id !== remoteUserId));
-        setVolumes((prev) => {
-          const newVolumes = { ...prev };
-          delete newVolumes[remoteUserId];
-          return newVolumes;
-        });
-      } else if (state === "connected") {
-        setActiveConnections((prev) => [...new Set([...prev, remoteUserId])]);
       }
-    };
-  };
+    },
+    [roomId, userId, setupPeerConnection],
+  );
 
-  const startAudio = async () => {
+  const startAudio = useCallback(async () => {
+    if (isAudioActiveRef.current) return;
+    const session = activeSessionRef.current;
+    if (!session) return;
+    if (
+      typeof RTCPeerConnection === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setError('Audio calls are not supported in this browser.');
+      return;
+    }
+
+    let stream;
     try {
-      console.log("Starting audio for userId:", userId);
-      localStreamRef.current = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true },
       });
-
-      localAudioRef.current.srcObject = localStreamRef.current;
-      localAudioRef.current.play().catch((err) => {
-        setError("Failed to play local audio: " + err.message);
-        console.error("Local audio play error:", err);
-      });
-
-      Object.keys(peerConnectionsRef.current).forEach((remoteUserId) => {
-        const peerConnection = peerConnectionsRef.current[remoteUserId];
-        if (peerConnection && peerConnection.signalingState !== "closed") {
-          localStreamRef.current.getTracks().forEach((track) => {
-            console.log("Adding track to existing peer connection for:", remoteUserId, "track:", track);
-            peerConnection.addTrack(track, localStreamRef.current);
-          });
-        }
-      });
-
-      setIsAudioActive(true);
-      setError(null);
-
-      const presenceRef = doc(db, "rooms", roomId, "presence", userId);
-      console.log("Updating presence to audioActive: true for userId:", userId);
-      await setDoc(presenceRef, { lastActive: Date.now(), audioActive: true, displayName: userId }, { merge: true }).catch((err) => {
-        setError("Failed to update presence on start: " + err.message);
-        console.error("Presence update error on start:", err);
-      });
-
-      const presenceSnapshot = await getDocs(collection(db, "rooms", roomId, "presence"));
-      console.log("Presence snapshot size:", presenceSnapshot.size);
-      presenceSnapshot.forEach((doc) => {
-        const remoteUserId = doc.id;
-        const remoteData = doc.data();
-        console.log("Checking remote user:", remoteUserId, "audioActive:", remoteData.audioActive);
-        if (remoteUserId !== userId && remoteData.audioActive && !initiatedCallsRef.current.has(remoteUserId)) {
-          console.log("Initiating call to existing user:", remoteUserId);
-          initiatedCallsRef.current.add(remoteUserId);
-          initiateCall(remoteUserId);
-        }
-      });
     } catch (err) {
-      setError("Failed to start audio: " + err.message);
-      console.error("Start audio error:", err);
+      console.warn('Microphone access failed', err);
+      if (activeSessionRef.current === session) setError(micErrorMessage(err));
+      return;
     }
-  };
 
-  const initiateCall = async (remoteUserId) => {
-    try {
-      console.log("Initiating call from", userId, "to", remoteUserId);
-      let peerConnection = peerConnectionsRef.current[remoteUserId];
-      if (!peerConnection || peerConnection.signalingState === "closed") {
-        console.log("Creating new peer connection for:", remoteUserId);
-        peerConnection = new RTCPeerConnection(configuration);
-        peerConnectionsRef.current[remoteUserId] = peerConnection;
-        candidateQueueRef.current[remoteUserId] = candidateQueueRef.current[remoteUserId] || [];
-        setupPeerConnection(peerConnection, remoteUserId);
-        if (localStreamRef.current) {
-          localStreamRef.current.getTracks().forEach((track) => {
-            console.log("Adding track to peer connection for:", remoteUserId, "track:", track);
-            peerConnection.addTrack(track, localStreamRef.current);
-          });
-        }
-      } else if (peerConnection.signalingState !== "stable") {
-        console.warn("Cannot initiate call, peer connection not in stable state:", peerConnection.signalingState);
-        return;
-      }
-
-      const offer = await peerConnection.createOffer();
-      await peerConnection.setLocalDescription(offer);
-
-      console.log("Sending offer to:", remoteUserId);
-      await addDoc(collection(db, "rooms", roomId, "signaling"), {
-        type: "offer",
-        from: userId,
-        to: remoteUserId,
-        data: { sdp: offer.sdp, type: offer.type },
-        timestamp: Date.now(),
-      });
-    } catch (err) {
-      setError("Failed to initiate call: " + err.message);
-      console.error("Initiate call error:", err);
-      initiatedCallsRef.current.delete(remoteUserId);
+    // The user may have left the room while the permission prompt was open.
+    if (activeSessionRef.current !== session) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
     }
-  };
 
-  const stopAudio = async () => {
-    console.log("Stopping audio for userId:", userId);
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((track) => track.stop());
-      localStreamRef.current = null;
-    }
-    Object.keys(peerConnectionsRef.current).forEach((remoteUserId) => {
-      if (peerConnectionsRef.current[remoteUserId]) {
-        peerConnectionsRef.current[remoteUserId].close();
-        delete peerConnectionsRef.current[remoteUserId];
-      }
-    });
-    Object.keys(remoteAudioRefs.current).forEach((remoteUserId) => {
-      if (remoteAudioRefs.current[remoteUserId]) {
-        remoteAudioRefs.current[remoteUserId].srcObject = null;
-        delete remoteAudioRefs.current[remoteUserId];
-      }
-    });
-    Object.keys(candidateQueueRef.current).forEach((remoteUserId) => {
-      delete candidateQueueRef.current[remoteUserId];
-    });
-    initiatedCallsRef.current.clear();
+    localStreamRef.current = stream;
     if (localAudioRef.current) {
-      localAudioRef.current.srcObject = null;
+      localAudioRef.current.srcObject = stream;
+      localAudioRef.current.play().catch(() => {});
     }
-    setIsAudioActive(false);
-    setIsMuted(false);
-    setForcedMuted(false);
-    setActiveConnections([]);
-    setVolumes({});
-    setCallDuration(0);
-    setShowManageModal(false);
 
-    const presenceRef = doc(db, "rooms", roomId, "presence", userId);
-    console.log("Updating presence to audioActive: false for userId:", userId);
-    await setDoc(presenceRef, { audioActive: false }, { merge: true }).catch((err) => {
-      setError("Failed to update presence on stop: " + err.message);
-      console.error("Presence update error on stop:", err);
+    if (mutedUsersRef.current.includes(userId)) {
+      forcedMutedRef.current = true;
+      setForcedMuted(true);
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = false;
+      });
+      setIsMuted(true);
+    }
+
+    Object.values(peersRef.current).forEach((pc) => {
+      if (!pc || pc.signalingState === 'closed') return;
+      stream.getTracks().forEach((track) => {
+        try {
+          pc.addTrack(track, stream);
+        } catch (err) {
+          console.warn('Could not attach microphone to call', err);
+        }
+      });
     });
-  };
+
+    isAudioActiveRef.current = true;
+    setIsAudioActive(true);
+    setError('');
+
+    const presenceRef = doc(db, 'rooms', roomId, 'presence', userId);
+    try {
+      await setDoc(
+        presenceRef,
+        {
+          lastActive: Date.now(),
+          userId,
+          audioActive: true,
+          displayName: displayName || userId,
+        },
+        { merge: true },
+      );
+    } catch (err) {
+      console.warn('Could not announce audio presence', err);
+    }
+
+    if (activeSessionRef.current !== session) {
+      // The room closed while presence was being written; undo the flag.
+      setDoc(presenceRef, { audioActive: false }, { merge: true }).catch(() => {});
+      return;
+    }
+
+    try {
+      const snapshot = await getDocs(collection(db, 'rooms', roomId, 'presence'));
+      if (activeSessionRef.current !== session) return;
+      snapshot.forEach((presenceDoc) => {
+        const remoteId = presenceDoc.id;
+        const data = presenceDoc.data() || {};
+        if (remoteId === userId || !data.audioActive || !isFreshPresence(data)) return;
+        // Only the participant with the smaller id starts the call to avoid
+        // both sides sending offers at the same time.
+        if (!(String(userId) < String(remoteId))) return;
+        if (initiatedCallsRef.current.has(remoteId)) return;
+        initiatedCallsRef.current.add(remoteId);
+        initiateCall(remoteId);
+      });
+    } catch (err) {
+      console.warn('Could not read room presence', err);
+    }
+  }, [roomId, userId, displayName, initiateCall]);
+
+  useEffect(() => {
+    if (!roomId || !userId) return undefined;
+
+    activeSessionRef.current += 1;
+    const session = activeSessionRef.current;
+    let active = true;
+    setError('');
+
+    const roomRef = doc(db, 'rooms', roomId);
+    const presenceRef = doc(db, 'rooms', roomId, 'presence', userId);
+    const signalingRef = collection(db, 'rooms', roomId, 'signaling');
+
+    const unsubscribeRoom = onSnapshot(
+      roomRef,
+      (snapshot) => {
+        if (!active) return;
+        const data = snapshot.data() || {};
+        const list = Array.isArray(data.mutedUsers) ? data.mutedUsers : [];
+        mutedUsersRef.current = list;
+        setMutedUsers(list);
+
+        if (list.includes(userId)) {
+          forcedMutedRef.current = true;
+          setForcedMuted(true);
+          if (localStreamRef.current) {
+            localStreamRef.current.getAudioTracks().forEach((track) => {
+              track.enabled = false;
+            });
+            if (isAudioActiveRef.current) setIsMuted(true);
+          }
+        } else {
+          forcedMutedRef.current = false;
+          setForcedMuted(false);
+        }
+      },
+      (err) => {
+        console.warn('Room audio settings are unavailable', err);
+      },
+    );
+
+    setDoc(
+      presenceRef,
+      {
+        lastActive: Date.now(),
+        userId,
+        audioActive: isAudioActiveRef.current,
+        displayName: displayName || userId,
+      },
+      { merge: true },
+    ).catch((err) => console.warn('Could not announce presence', err));
+
+    const presenceInterval = setInterval(() => {
+      setDoc(
+        presenceRef,
+        { lastActive: Date.now(), displayName: displayName || userId },
+        { merge: true },
+      ).catch((err) => console.warn('Presence heartbeat failed', err));
+    }, 30000);
+
+    const unsubscribePresence = onSnapshot(
+      collection(db, 'rooms', roomId, 'presence'),
+      (snapshot) => {
+        if (!active) return;
+        const now = Date.now();
+        const users = [];
+        snapshot.forEach((presenceDoc) => {
+          if (presenceDoc.id === userId) return;
+          const data = presenceDoc.data() || {};
+          const fresh = typeof data.lastActive !== 'number' || now - data.lastActive < PRESENCE_FRESH_MS;
+          if (!fresh) return;
+          users.push({
+            id: presenceDoc.id,
+            displayName: data.displayName || presenceDoc.id,
+            audioActive: Boolean(data.audioActive),
+            lastActive: data.lastActive || 0,
+          });
+        });
+        users.sort((a, b) => a.displayName.localeCompare(b.displayName));
+        setActiveUsers(users);
+
+        if (!isAudioActiveRef.current) return;
+        snapshot.docChanges().forEach((change) => {
+          if (change.type !== 'added' && change.type !== 'modified') return;
+          const remoteId = change.doc.id;
+          const data = change.doc.data() || {};
+          if (remoteId === userId || !data.audioActive) return;
+          if (typeof data.lastActive === 'number' && now - data.lastActive >= PRESENCE_FRESH_MS) return;
+          if (!(String(userId) < String(remoteId))) return;
+          if (initiatedCallsRef.current.has(remoteId)) return;
+          initiatedCallsRef.current.add(remoteId);
+          initiateCall(remoteId);
+        });
+      },
+      (err) => {
+        console.warn('Presence listener error', err);
+      },
+    );
+
+    const unsubscribeSignaling = onSnapshot(
+      query(signalingRef, where('to', '==', userId)),
+      (snapshot) => {
+        if (!active) return;
+        const changes = snapshot.docChanges().filter((change) => change.type === 'added');
+        if (changes.length === 0) return;
+
+        (async () => {
+          for (const change of changes) {
+            if (!active) return;
+            const payload = change.doc.data() || {};
+            const { type, from, data } = payload;
+            if (!from || from === userId) continue;
+
+            try {
+              let pc = peersRef.current[from];
+              if (!pc) {
+                pc = new RTCPeerConnection(ICE_CONFIG);
+                peersRef.current[from] = pc;
+                candidateQueueRef.current[from] = candidateQueueRef.current[from] || [];
+                setupPeerConnection(pc, from);
+                if (localStreamRef.current) {
+                  localStreamRef.current.getTracks().forEach((track) => {
+                    pc.addTrack(track, localStreamRef.current);
+                  });
+                }
+              }
+
+              if (type === 'offer') {
+                if (!localStreamRef.current) {
+                  await startAudio();
+                }
+                if (pc.signalingState !== 'stable') {
+                  console.warn('Ignoring offer in unexpected state', pc.signalingState);
+                  await deleteDoc(change.doc.ref).catch(() => {});
+                  continue;
+                }
+                await pc.setRemoteDescription(new RTCSessionDescription(data));
+                await flushQueuedCandidates(pc, from);
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                await addDoc(signalingRef, {
+                  type: 'answer',
+                  from: userId,
+                  to: from,
+                  data: { sdp: answer.sdp, type: answer.type },
+                  timestamp: Date.now(),
+                });
+                await deleteDoc(change.doc.ref).catch(() => {});
+              } else if (type === 'answer') {
+                if (pc.signalingState !== 'have-local-offer') {
+                  console.warn('Ignoring answer in unexpected state', pc.signalingState);
+                  await deleteDoc(change.doc.ref).catch(() => {});
+                  continue;
+                }
+                await pc.setRemoteDescription(new RTCSessionDescription(data));
+                await flushQueuedCandidates(pc, from);
+                await deleteDoc(change.doc.ref).catch(() => {});
+              } else if (type === 'candidate' && data) {
+                if (!pc || !pc.remoteDescription) {
+                  candidateQueueRef.current[from] = candidateQueueRef.current[from] || [];
+                  candidateQueueRef.current[from].push({
+                    candidate: data,
+                    docId: change.doc.id,
+                    ref: change.doc.ref,
+                  });
+                } else {
+                  try {
+                    await pc.addIceCandidate(new RTCIceCandidate(data));
+                  } catch (err) {
+                    console.warn('Could not add ICE candidate', err);
+                  }
+                  await deleteDoc(change.doc.ref).catch(() => {});
+                }
+              }
+            } catch (err) {
+              console.warn(`Could not process ${type || 'signaling'} message`, err);
+            }
+          }
+        })();
+      },
+      (err) => {
+        console.warn('Signaling listener error', err);
+      },
+    );
+
+    return () => {
+      active = false;
+      activeSessionRef.current += 1;
+      clearInterval(presenceInterval);
+      unsubscribeRoom();
+      unsubscribePresence();
+      unsubscribeSignaling();
+      teardownAudio({ updatePresence: false });
+      setDoc(
+        presenceRef,
+        { audioActive: false, lastActive: Date.now() },
+        { merge: true },
+      ).catch(() => {});
+    };
+  }, [roomId, userId, displayName, setupPeerConnection, flushQueuedCandidates, initiateCall, startAudio, teardownAudio]);
+
+  useEffect(() => {
+    if (!isAudioActive) return undefined;
+    callStartTimeRef.current = Date.now();
+    setCallDuration(0);
+    const timer = setInterval(() => {
+      if (callStartTimeRef.current) {
+        setCallDuration(Math.floor((Date.now() - callStartTimeRef.current) / 1000));
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isAudioActive]);
 
   const toggleMute = () => {
-    if (localStreamRef.current && !forcedMuted) {
-      localStreamRef.current.getAudioTracks().forEach((track) => {
-        track.enabled = !track.enabled;
-        console.log("Toggling mute, track enabled:", track.enabled);
-      });
-      setIsMuted(!isMuted);
-    }
+    if (!localStreamRef.current || forcedMutedRef.current) return;
+    const nextMuted = !isMuted;
+    localStreamRef.current.getAudioTracks().forEach((track) => {
+      track.enabled = !nextMuted;
+    });
+    setIsMuted(nextMuted);
+  };
+
+  const handleVolumeChange = (remoteUserId, rawValue) => {
+    const value = Math.max(0, Math.min(1, Number(rawValue) / 100));
+    volumesRef.current = { ...volumesRef.current, [remoteUserId]: value };
+    setVolumes((prev) => ({ ...prev, [remoteUserId]: value }));
+    const audio = remoteAudiosRef.current[remoteUserId];
+    if (audio) audio.volume = value;
   };
 
   const muteAllUsers = async () => {
     if (!isAdmin) return;
+    setManageBusy(true);
+    setManageError('');
     try {
-      const presenceSnapshot = await getDocs(collection(db, "rooms", roomId, "presence"));
-      const usersToMute = [];
-      presenceSnapshot.forEach((doc) => {
-        if (doc.id !== userId) {
-          usersToMute.push(doc.id);
-        }
+      const snapshot = await getDocs(collection(db, 'rooms', roomId, 'presence'));
+      const targets = [];
+      snapshot.forEach((presenceDoc) => {
+        const data = presenceDoc.data() || {};
+        if (presenceDoc.id === userId || !isFreshPresence(data)) return;
+        targets.push(presenceDoc.id);
       });
-      await updateDoc(doc(db, "rooms", roomId), {
-        mutedUsers: usersToMute,
-      });
-      console.log("Muted all users:", usersToMute);
+      await updateDoc(doc(db, 'rooms', roomId), { mutedUsers: targets });
     } catch (err) {
-      setError("Failed to mute all users: " + err.message);
-      console.error("Mute all error:", err);
+      console.warn('Mute everyone failed', err);
+      setManageError('Could not mute everyone right now. Try again.');
+    } finally {
+      setManageBusy(false);
     }
   };
 
   const unmuteAllUsers = async () => {
     if (!isAdmin) return;
+    setManageBusy(true);
+    setManageError('');
     try {
-      await updateDoc(doc(db, "rooms", roomId), {
-        mutedUsers: [],
-      });
-      console.log("Unmuted all users");
+      await updateDoc(doc(db, 'rooms', roomId), { mutedUsers: [] });
     } catch (err) {
-      setError("Failed to unmute all users: " + err.message);
-      console.error("Unmute all error:", err);
+      console.warn('Unmute everyone failed', err);
+      setManageError('Could not unmute everyone right now. Try again.');
+    } finally {
+      setManageBusy(false);
     }
   };
 
   const toggleMuteUser = async (targetUserId) => {
     if (!isAdmin) return;
+    setManageBusy(true);
+    setManageError('');
     try {
-      const roomRef = doc(db, "rooms", roomId);
+      const roomRef = doc(db, 'rooms', roomId);
       if (mutedUsers.includes(targetUserId)) {
-        await updateDoc(roomRef, {
-          mutedUsers: arrayRemove(targetUserId),
-        });
-        console.log("Unmuted user:", targetUserId);
+        await updateDoc(roomRef, { mutedUsers: arrayRemove(targetUserId) });
       } else {
-        await updateDoc(roomRef, {
-          mutedUsers: arrayUnion(targetUserId),
-        });
-        console.log("Muted user:", targetUserId);
+        await updateDoc(roomRef, { mutedUsers: arrayUnion(targetUserId) });
       }
     } catch (err) {
-      setError(`Failed to toggle mute for ${targetUserId}: ${err.message}`);
-      console.error("Toggle mute user error:", err);
+      console.warn('Could not update participant mute', err);
+      setManageError('Could not update that participant. Try again.');
+    } finally {
+      setManageBusy(false);
     }
   };
 
-  const handleVolumeChange = (remoteUserId, value) => {
-    setVolumes((prev) => ({
-      ...prev,
-      [remoteUserId]: value / 100,
-    }));
-    if (remoteAudioRefs.current[remoteUserId]) {
-      remoteAudioRefs.current[remoteUserId].volume = value / 100;
-    }
+  const openManageModal = () => {
+    setManageError('');
+    setShowManageModal(true);
   };
 
-  const formatDuration = (seconds) => {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
-    return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  const closeManageModal = () => {
+    if (manageBusy) return;
+    setManageError('');
+    setShowManageModal(false);
   };
 
-  if (error === "User ID is missing. Please sign in again.") {
-    return (
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3 }}
-      >
-        <Card className={`backdrop-blur-md border-2 ${themeClasses.cardBg}`}>
-          <CardHeader>
-            <CardTitle className={`flex items-center gap-2 ${themeClasses.cardTitle}`}>
-              <Mic className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-              <span>Audio Chat</span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-4 sm:p-6">
-            <div className={`mb-4 text-sm text-red-500 bg-red-100/50 p-3 rounded-lg ${themeClasses.subtitleColor}`}>
-              {error}
-            </div>
-          </CardContent>
-        </Card>
-      </motion.div>
-    );
-  }
+  const connectedPeople = activeConnections.map((id) => ({
+    id,
+    name: activeUsers.find((entry) => entry.id === id)?.displayName || id,
+  }));
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3 }}
-    >
-      <Card className={`backdrop-blur-md border-2 ${themeClasses.cardBg}`}>
-        <CardHeader>
-          <CardTitle className={`flex items-center gap-2 ${themeClasses.cardTitle}`}>
-            <Mic className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-            <span>Audio Chat {isAdmin ? "(Admin)" : ""}</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-4 sm:p-6 space-y-4">
-          {error && (
-            <div className={`text-sm text-red-500 bg-red-100/50 p-3 rounded-lg ${themeClasses.subtitleColor}`}>
-              {error}
+    <>
+      <Card>
+        <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 p-4 sm:p-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-accent">
+              <Mic className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <CardTitle className="text-sm">Audio</CardTitle>
+              <p className="text-[11px] text-muted">
+                {isAudioActive ? `Live for ${formatDuration(callDuration)}` : 'Talk with the room'}
+              </p>
             </div>
-          )}
-          {activeConnections.length > 0 && (
-            <div className={`text-sm text-green-500 bg-green-100/50 p-3 rounded-lg ${themeClasses.subtitleColor}`}>
-              <Users className="w-4 h-4 inline mr-2" />
-              Connected: {activeConnections.join(", ")}
-            </div>
-          )}
-          <div className={`text-sm ${themeClasses.subtitleColor}`}>
-            Call Duration: {formatDuration(callDuration)}
           </div>
-          <div className="flex gap-2 items-center">
+          {isAdmin && (
             <Button
-              onClick={isAudioActive ? stopAudio : startAudio}
-              className={`flex-1 px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg hover:bg-opacity-90 transition-all duration-200`}
+              variant="ghost"
+              size="icon-sm"
+              onClick={openManageModal}
+              aria-label="Manage audio"
+              title="Manage audio"
             >
-              {isAudioActive ? (
-                <>
-                  <PhoneOff className="w-4 h-4 mr-2" />
-                  End Audio
-                </>
-              ) : (
-                <>
-                  <Phone className="w-4 h-4 mr-2" />
-                  Start Audio
-                </>
-              )}
+              <Settings className="h-4 w-4" aria-hidden="true" />
             </Button>
+          )}
+        </CardHeader>
+
+        <CardContent className="space-y-3 p-4 pt-0 sm:p-4 sm:pt-0">
+          {error && (
+            <p
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {error}
+            </p>
+          )}
+
+          <div className="flex items-center gap-2">
+            {isAudioActive ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                className="flex-1"
+                onClick={() => teardownAudio()}
+              >
+                <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
+                End audio
+              </Button>
+            ) : (
+              <Button size="sm" className="flex-1" onClick={startAudio}>
+                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                Start audio
+              </Button>
+            )}
             <Button
+              variant="secondary"
+              size="sm"
               onClick={toggleMute}
               disabled={!isAudioActive || forcedMuted}
-              className={`px-4 py-2 text-sm ${isMuted || forcedMuted ? themeClasses.secondaryButton : themeClasses.outlineButton} hover:bg-opacity-90 transition-all duration-200`}
             >
-              {isMuted || forcedMuted ? (
-                <>
-                  <MicOff className="w-4 h-4 mr-2" />
-                  {forcedMuted ? "Force Muted" : "Unmute"}
-                </>
+              {forcedMuted || isMuted ? (
+                <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <>
-                  <Mic className="w-4 h-4 mr-2" />
-                  Mute
-                </>
+                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               )}
+              {forcedMuted ? 'Muted by host' : isMuted ? 'Unmute' : 'Mute'}
             </Button>
-            {isAdmin && (
-              <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-                <Button
-                  onClick={() => setShowManageModal(true)}
-                  className={`px-4 py-2 text-sm ${themeClasses.outlineButton} hover:bg-opacity-80 transition-all duration-200`}
-                >
-                  <Settings className="w-4 h-4 mr-2" />
-                  
-                </Button>
-              </motion.div>
-            )}
           </div>
-          {activeConnections.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3 }}
-              className="space-y-2"
-            >
-              <h4 className={`text-sm font-semibold ${themeClasses.subtitleColor}`}>Volume Controls</h4>
-              {activeConnections.map((remoteUserId) => (
-                <motion.div
-                  key={remoteUserId}
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.2 }}
-                  className="flex items-center gap-3 group relative p-2 rounded-lg bg-gray-900/30"
-                >
-                  <Volume2 className={`w-4 h-4 ${themeClasses.cardIcon}`} />
-                  <span className={`text-sm truncate max-w-[120px] ${themeClasses.cardTitle}`}>{remoteUserId}</span>
+
+          {!isAudioActive && (
+            <p className="text-[12px] leading-relaxed text-muted">
+              Join audio to talk. Your browser will ask for microphone access.
+            </p>
+          )}
+
+          {connectedPeople.length > 0 && (
+            <div className="space-y-2 border-t border-border pt-3">
+              <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-subtle">
+                Connected
+              </p>
+              {connectedPeople.map((person) => (
+                <div key={person.id} className="flex items-center gap-2">
+                  <Volume2 className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                  <span className="w-20 shrink-0 truncate text-[12px] text-text">{person.name}</span>
                   <input
                     type="range"
                     min="0"
                     max="100"
-                    value={(volumes[remoteUserId] || 1.0) * 100}
-                    onChange={(e) => handleVolumeChange(remoteUserId, e.target.value)}
-                    className={`flex-1 h-2 rounded-lg appearance-none cursor-pointer ${themeClasses.inputBg} transition-all duration-200 
-                      [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 
-                      [&::-webkit-slider-thumb]:appearance-none 
-                      [&::-webkit-slider-thumb]:rounded-full 
-                      [&::-webkit-slider-thumb]:bg-gradient-to-r [&::-webkit-slider-thumb]:from-blue-500 [&::-webkit-slider-thumb]:to-purple-500 
-                      [&::-webkit-slider-thumb]:shadow-md 
-                      hover:[&::-webkit-slider-thumb]:scale-110 
-                      focus:outline-none`}
+                    value={Math.round((volumes[person.id] ?? 1) * 100)}
+                    onChange={(event) => handleVolumeChange(person.id, event.target.value)}
+                    aria-label={`Volume for ${person.name}`}
+                    className="h-1.5 flex-1 cursor-pointer accent-accent"
                   />
-                  <span className="absolute left-0 top-8 hidden group-hover:block text-xs bg-gray-800 text-white px-2 py-1 rounded-md shadow-lg">
-                    {Math.round((volumes[remoteUserId] || 1.0) * 100)}%
-                  </span>
-                </motion.div>
+                </div>
               ))}
-            </motion.div>
+            </div>
           )}
-          <div className="flex flex-col gap-2">
-            <audio ref={localAudioRef} muted autoPlay className="hidden" />
-            {Object.keys(remoteAudioRefs.current).map((remoteUserId) => (
-              <audio key={remoteUserId} ref={(el) => (remoteAudioRefs.current[remoteUserId] = el)} autoPlay className="hidden" />
-            ))}
-          </div>
+
+          <audio ref={localAudioRef} muted autoPlay className="hidden" />
         </CardContent>
       </Card>
-      <AnimatePresence>
-        {isAdmin && showManageModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.3 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 sm:p-6 z-50"
-          >
-            <Card className={`w-full max-w-md backdrop-blur-md ${themeClasses.cardBg}`}>
-              <CardHeader>
-                <CardTitle className={`flex items-center space-x-2 ${themeClasses.cardTitle}`}>
-                  <Users className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-                  <span>Manage Audio</span>
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="flex gap-2">
-                  <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }} className="flex-1">
-                    <Button
-                      onClick={muteAllUsers}
-                      className={`w-full px-4 py-2 text-sm ${themeClasses.dangerButton} text-white shadow-md hover:bg-opacity-90 transition-all duration-200`}
-                    >
-                      Mute All Users
-                    </Button>
-                  </motion.div>
-                  <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }} className="flex-1">
-                    <Button
-                      onClick={unmuteAllUsers}
-                      className={`w-full px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-md hover:bg-opacity-90 transition-all duration-200`}
-                    >
-                      Unmute All Users
-                    </Button>
-                  </motion.div>
-                </div>
-                <div className="space-y-2">
-                  <h4 className={`text-sm font-semibold ${themeClasses.subtitleColor}`}>Current Members</h4>
-                  {activeUsers.map((user) => (
-                    <motion.div
-                      key={user.id}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.2 }}
-                      className="flex items-center justify-between p-2 rounded-lg bg-gray-900/30"
-                    >
-                      <div>
-                        <p className={`text-sm ${themeClasses.cardTitle}`}>{user.displayName}</p>
-                        <p className={`text-xs ${themeClasses.subtitleColor}`}>
-                          {mutedUsers.includes(user.id) ? "Muted" : "Unmuted"}
-                        </p>
-                      </div>
-                      <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-                        <Button
-                          onClick={() => toggleMuteUser(user.id)}
-                          className={`px-3 py-1 text-xs border-red-500/50 ${mutedUsers.includes(user.id) ? themeClasses.secondaryButton : 'text-red-500 hover:bg-red-500/10'}`}
-                        >
-                          {mutedUsers.includes(user.id) ? "Unmute" : "Mute"}
-                        </Button>
-                      </motion.div>
-                    </motion.div>
-                  ))}
-                </div>
-                <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
-                  <Button
-                    onClick={() => setShowManageModal(false)}
-                    className={`w-full px-4 py-2 text-sm ${themeClasses.outlineButton} hover:bg-opacity-80 transition-all duration-200`}
+
+      <Modal
+        open={isAdmin && showManageModal}
+        onClose={closeManageModal}
+        title="Manage audio"
+        description="Mute people in this room. They stay muted until you unmute them."
+        size="md"
+      >
+        <div className="space-y-4">
+          {manageError && (
+            <p
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {manageError}
+            </p>
+          )}
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="flex-1"
+              onClick={muteAllUsers}
+              disabled={manageBusy}
+            >
+              Mute everyone
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="flex-1"
+              onClick={unmuteAllUsers}
+              disabled={manageBusy}
+            >
+              Unmute everyone
+            </Button>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[12px] font-medium text-muted">People in this room</p>
+            {activeUsers.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-[13px] text-muted">
+                No one else is here yet.
+              </p>
+            ) : (
+              activeUsers.map((person) => {
+                const muted = mutedUsers.includes(person.id);
+                return (
+                  <div
+                    key={person.id}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/60 px-3 py-2"
                   >
-                    Close
-                  </Button>
-                </motion.div>
-              </CardContent>
-            </Card>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </motion.div>
+                    <div className="min-w-0">
+                      <p className="truncate text-[13px] font-medium text-text">{person.displayName}</p>
+                      <p className="text-[11px] text-subtle">
+                        {muted ? 'Muted by host' : person.audioActive ? 'In audio' : 'Online'}
+                      </p>
+                    </div>
+                    <Button
+                      variant={muted ? 'secondary' : 'ghost'}
+                      size="sm"
+                      onClick={() => toggleMuteUser(person.id)}
+                      disabled={manageBusy}
+                    >
+                      {muted ? 'Unmute' : 'Mute'}
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </Modal>
+    </>
   );
 }

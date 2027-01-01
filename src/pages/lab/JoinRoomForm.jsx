@@ -1,92 +1,108 @@
-import React from "react";
-import { motion } from "framer-motion";
-import { Card, CardHeader, CardTitle, CardContent } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
-import { Button } from "../../components/ui/button";
-import { Label } from "../../components/ui/label";
-import { ExternalLink, ArrowRight } from "lucide-react";
+import React, { useId, useState } from 'react';
+import { AlertCircle, ArrowRight, Info, Loader2, LogIn } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { Input } from '../../components/ui/input';
+import { Label } from '../../components/ui/label';
+import { Button } from '../../components/ui/button';
+import { isCompleteCode, normalizeCode } from '../../lib/codes';
 
-export default function JoinRoomForm({
-  showJoinForm,
-  setShowJoinForm,
-  joinRoomId,
-  setJoinRoomId,
-  roomPassword,
-  setRoomPassword,
-  handleJoinByRoomId,
-  theme,
-  themeClasses
-}) {
+export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
+  const codeId = useId();
+  const passwordId = useId();
+
+  const [code, setCode] = useState(normalizeCode(initialCode));
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    if (!isCompleteCode(code)) {
+      setError('Enter the six-character room code.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    try {
+      await onJoin(code, password);
+    } catch (joinError) {
+      setError(joinError?.message || 'Could not join that room. Try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
-    <motion.div
-      initial={{ opacity: 0, x: 20 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ delay: 0.2 }}
-    >
-      <Card className={`backdrop-blur-md border-2 transition-all duration-300 hover:shadow-xl ${themeClasses.cardBg}`}>
-        <CardHeader>
-          <CardTitle className={`flex items-center gap-2 ${themeClasses.cardTitle}`}>
-            <ExternalLink className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-            <span>Join Existing Room</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-4 sm:p-6">
-          {showJoinForm ? (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Label className={themeClasses.subtitleColor}>Room ID</Label>
-                <Input
-                  value={joinRoomId}
-                  onChange={(e) => setJoinRoomId(e.target.value.toUpperCase())}
-                  placeholder="Enter 6-character Room ID"
-                  maxLength={6}
-                  className={`font-mono text-center text-sm sm:text-base tracking-widest ${themeClasses.inputBg}`}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <Label className={themeClasses.subtitleColor}>Password (if private)</Label>
-                <Input
-                  type="password"
-                  value={roomPassword}
-                  onChange={(e) => setRoomPassword(e.target.value)}
-                  placeholder="Enter room password"
-                  className={`text-sm ${themeClasses.inputBg}`}
-                />
-              </div>
-              <div className="flex gap-3">
-                <Button
-                  onClick={() => setShowJoinForm(false)}
-                  className={`flex-1 px-4 py-2 text-sm ${themeClasses.outlineButton}`}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  onClick={handleJoinByRoomId}
-                  disabled={!joinRoomId.trim() || joinRoomId.length !== 6}
-                  className={`flex-1 px-4 py-2 text-sm ${themeClasses.secondaryButton} text-white shadow-lg`}
-                >
-                  <ArrowRight className="w-4 h-4 mr-2" />
-                  Join Room
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <p className={`text-sm ${themeClasses.subtitleColor}`}>
-                Enter a Room ID to join an existing collaboration session
-              </p>
-              <Button
-                onClick={() => setShowJoinForm(true)}
-                className={`w-full px-4 py-2 text-sm ${themeClasses.secondaryButton} text-white shadow-lg`}
-              >
-                <ExternalLink className="w-4 h-4 mr-2" />
-                Join Room by ID
-              </Button>
-            </div>
+    <Card>
+      <CardHeader className="p-5 pb-4 sm:p-6 sm:pb-4">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <LogIn className="h-4 w-4 text-accent" aria-hidden="true" />
+          Join a room
+        </CardTitle>
+        <p className="text-[13px] text-muted">Have a room code? Jump into someone else&apos;s session.</p>
+      </CardHeader>
+      <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          {hint && (
+            <p className="flex items-start gap-2 rounded-lg border border-border bg-surface-2/60 px-3 py-2 text-[12px] leading-relaxed text-muted">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+              <span>{hint}</span>
+            </p>
           )}
-        </CardContent>
-      </Card>
-    </motion.div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={codeId}>Room code</Label>
+            <Input
+              id={codeId}
+              value={code}
+              onChange={(event) => {
+                setCode(normalizeCode(event.target.value));
+                if (error) setError('');
+              }}
+              placeholder="ABC123"
+              maxLength={6}
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              className="font-mono uppercase tracking-[0.3em] placeholder:tracking-[0.3em]"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={passwordId}>Password (optional)</Label>
+            <Input
+              id={passwordId}
+              type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder="Only if the room has one"
+              autoComplete="off"
+              maxLength={128}
+            />
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {error}
+            </p>
+          )}
+
+          <Button type="submit" className="w-full" disabled={submitting || !isCompleteCode(code)}>
+            {submitting ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            )}
+            {submitting ? 'Joining room' : 'Join room'}
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
