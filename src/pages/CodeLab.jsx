@@ -39,6 +39,7 @@ import {
   where,
 } from "firebase/firestore";
 import axios from "axios";
+import { hashPassword, verifyPassword } from "../lib/passwords";
 import Header from "./lab/Header";
 import CodeEditor from "./lab/CodeEditor";
 import Chat from "./lab/Chat";
@@ -288,6 +289,7 @@ export default function CodeLab({ theme = "dark", user }) {
     setIsSubmitting(true);
     try {
       const roomId = generateRoomId();
+      const passwordHash = roomSettings.isPrivate ? await hashPassword(roomPassword) : null;
       const roomData = {
         room_name: newRoomName,
         room_id: roomId,
@@ -297,7 +299,8 @@ export default function CodeLab({ theme = "dark", user }) {
         created_date: new Date().toISOString(),
         created_by: user.email,
         isPrivate: roomSettings.isPrivate,
-        password: roomSettings.isPrivate ? roomPassword : null,
+        password: null,
+        password_hash: passwordHash,
       };
 
       await setDoc(doc(db, "rooms", roomId), roomData);
@@ -328,16 +331,16 @@ export default function CodeLab({ theme = "dark", user }) {
       return;
     }
 
-    if (room.isPrivate && !roomPassword) {
-      console.log("Private room, password required");
-      alert("Please enter the room password.");
-      return;
-    }
-    if (room.isPrivate && room.password !== roomPassword) {
-      console.log("Incorrect password for room:", room.room_id);
-      alert("Incorrect password.");
-      setRoomPassword("");
-      return;
+    if (room.isPrivate) {
+      if (!roomPassword) {
+        alert("Please enter the room password.");
+        return;
+      }
+      if (!(await verifyPassword(roomPassword, room))) {
+        alert("Incorrect password.");
+        setRoomPassword("");
+        return;
+      }
     }
 
     try {
@@ -371,11 +374,16 @@ export default function CodeLab({ theme = "dark", user }) {
       console.log("Checking room ID:", joinRoomId, "Exists:", roomDoc.exists());
       if (roomDoc.exists()) {
         const roomData = { id: roomDoc.id, ...roomDoc.data() };
-        if (roomData.isPrivate && roomData.password !== roomPassword) {
-          console.log("Incorrect password for room:", joinRoomId);
-          alert("Incorrect password.");
-          setRoomPassword("");
-          return;
+        if (roomData.isPrivate) {
+          if (!roomPassword) {
+            alert("Please enter the room password.");
+            return;
+          }
+          if (!(await verifyPassword(roomPassword, roomData))) {
+            alert("Incorrect password.");
+            setRoomPassword("");
+            return;
+          }
         }
         await handleJoinRoom(roomData);
       } else {
@@ -528,14 +536,32 @@ export default function CodeLab({ theme = "dark", user }) {
     if (!currentRoom || currentRoom.created_by !== user.email) return;
 
     try {
+      // Keep the existing hash when the password field is left blank on an
+      // already-protected room; hash a new password when one is entered.
+      let passwordHash = null;
+      if (roomSettings.isPrivate) {
+        if (roomPassword) {
+          passwordHash = await hashPassword(roomPassword);
+        } else if (currentRoom.password_hash) {
+          passwordHash = currentRoom.password_hash;
+        } else if (currentRoom.password) {
+          passwordHash = await hashPassword(currentRoom.password);
+        } else {
+          alert("Please enter a room password.");
+          return;
+        }
+      }
+
       await updateDoc(doc(db, "rooms", currentRoom.room_id), {
         isPrivate: roomSettings.isPrivate,
-        password: roomSettings.isPrivate ? roomPassword : null,
+        password: null,
+        password_hash: passwordHash,
       });
       setCurrentRoom((prev) => ({
         ...prev,
-        ...roomSettings,
-        password: roomSettings.isPrivate ? roomPassword : null,
+        isPrivate: roomSettings.isPrivate,
+        password: null,
+        password_hash: passwordHash,
       }));
       setShowRoomSettings(false);
       setRoomPassword("");

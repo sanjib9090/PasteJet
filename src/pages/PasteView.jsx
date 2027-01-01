@@ -21,6 +21,7 @@ import { motion } from "framer-motion";
 import CodeBlock from "../components/CodeBlock";
 import { db } from "../firebase";
 import { doc, getDoc, updateDoc, collection, query, where, getDocs } from "firebase/firestore";
+import { isPasswordProtected, verifyPassword } from "../lib/passwords";
 
 export default function PasteView({ theme = 'dark' }) {
   const { id } = useParams();
@@ -66,7 +67,7 @@ export default function PasteView({ theme = 'dark' }) {
       }
 
       // Filter out sensitive data before logging
-      const { password: _, content: __, ...safePasteData } = pasteData;
+      const { password: _legacyPassword, password_hash: _passwordHash, content: _content, ...safePasteData } = pasteData;
       console.log("Paste metadata:", safePasteData);
 
       // Check expiration
@@ -76,9 +77,8 @@ export default function PasteView({ theme = 'dark' }) {
         return;
       }
 
-      // Check password protection
-      if (pasteData.password && !password) {
-        console.log("Password required, showing prompt");
+      // Check password protection (bcrypt hash, with legacy plaintext fallback)
+      if (isPasswordProtected(pasteData) && !password) {
         setShowPasswordPrompt(true);
         setPaste(pasteData);
         setLoading(false);
@@ -86,14 +86,13 @@ export default function PasteView({ theme = 'dark' }) {
       }
 
       // Handle content retrieval
-      if (pasteData.password) {
-        if (password !== pasteData.password) {
-          console.log("Password verification failed");
+      if (isPasswordProtected(pasteData)) {
+        const passwordOk = await verifyPassword(password, pasteData);
+        if (!passwordOk) {
           setError("Incorrect password.");
           setLoading(false);
           return;
         }
-        console.log("Password verified, accessing content");
         setContent(pasteData.content);
       } else {
         // No password required

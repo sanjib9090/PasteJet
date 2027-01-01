@@ -23,6 +23,8 @@ import { motion } from "framer-motion";
 import { db, auth } from "../firebase";
 import { collection, query, where, getDocs, deleteDoc, doc, setDoc, getDoc } from "firebase/firestore";
 import { updateProfile } from "firebase/auth"; // Add this import for Firebase v9+
+import { isPasswordProtected } from "../lib/passwords";
+import { getUserDisplayName, getUserEmail, isLocalGuest } from "../lib/user";
 
 export default function Dashboard({ theme = 'dark', user }) {
   const [pastes, setPastes] = useState([]);
@@ -50,20 +52,24 @@ export default function Dashboard({ theme = 'dark', user }) {
 
   const saveUserDetails = async () => {
     if (!user) return;
+    const displayName = getUserDisplayName(user);
+    const email = getUserEmail(user);
+    if (isLocalGuest(user)) {
+      // Local guests have no Firebase session, so there is no users/{uid} doc to write.
+      setUserDetails({ displayName, email });
+      return;
+    }
     try {
       const userRef = doc(db, "users", user.uid);
       const userSnap = await getDoc(userRef);
       if (!userSnap.exists()) {
         await setDoc(userRef, {
-          displayName: user.displayName || user.email.split('@')[0] || "User",
-          email: user.email,
+          displayName,
+          email,
           created_at: new Date()
         });
       }
-      setUserDetails({
-        displayName: user.displayName || user.email.split('@')[0] || "User",
-        email: user.email
-      });
+      setUserDetails({ displayName, email });
     } catch (error) {
       console.error("Error saving user details:", error);
       setError("Failed to save user details. Check your permissions and try again.");
@@ -90,7 +96,10 @@ export default function Dashboard({ theme = 'dark', user }) {
   };
 
   const loadPastes = async () => {
-    if (!user) return;
+    if (!user || isLocalGuest(user)) {
+      setPastes([]);
+      return;
+    }
     try {
       const q = query(collection(db, "pastes"), where("created_by", "==", user.uid));
       const querySnapshot = await getDocs(q);
@@ -119,7 +128,7 @@ export default function Dashboard({ theme = 'dark', user }) {
         switch (filterBy) {
           case "public": return paste.visibility === "public";
           case "unlisted": return paste.visibility === "unlisted";
-          case "protected": return !!paste.password;
+          case "protected": return isPasswordProtected(paste);
           default: return true;
         }
       });
@@ -362,7 +371,7 @@ export default function Dashboard({ theme = 'dark', user }) {
             <CardContent className="p-6 pt-4">
               <div className="text-center">
                 <h3 className={`text-2xl font-bold text-yellow-500`}>
-                  {pastes.filter(p => p.password).length}
+                  {pastes.filter((p) => isPasswordProtected(p)).length}
                 </h3>
                 <p className={`text-sm ${themeClasses.mutedText}`}>Protected</p>
               </div>
@@ -459,7 +468,7 @@ export default function Dashboard({ theme = 'dark', user }) {
                               {paste.visibility === 'public' ? <Globe className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                               <span>{paste.visibility}</span>
                             </Badge>
-                            {paste.password && (
+                            {isPasswordProtected(paste) && (
                               <Badge variant="outline" className="text-xs text-orange-600 flex items-center space-x-1">
                                 <Lock className="w-3 h-3" />
                                 <span>Protected</span>
