@@ -1,0 +1,231 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------
+
+    function authEmail() {
+      return request.auth != null ? request.auth.token.get('email', '') : '';
+    }
+
+    // CodeLab rooms and their subcollections are keyed by the signed-in
+    // account's email address. Anonymous guest sessions are not email users.
+    function isEmailUser() {
+      return request.auth != null
+        && authEmail() is string
+        && authEmail().size() > 0;
+    }
+
+    function roomDoc(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    function roomField(roomId, field, fallback) {
+      return roomDoc(roomId).data.get(field, fallback);
+    }
+
+    function isRoomOwner(roomId) {
+      return isEmailUser() && roomField(roomId, 'created_by', '') == authEmail();
+    }
+
+    function isRoomMember(roomId) {
+      return isEmailUser()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.token.email));
+    }
+
+    function canAccessRoom(roomId) {
+      return isRoomOwner(roomId) || isRoomMember(roomId);
+    }
+
+    // ---------------------------------------------------------------------
+    // Pastes
+    // ---------------------------------------------------------------------
+
+    match /pastes/{pasteId} {
+      // Pastes are link-addressable. Password and expiry checks happen in the
+      // client, so keep read access open for public and unlisted links.
+      allow read: if true;
+
+      // Signed-in users (including silent anonymous guests) own the pastes
+      // they create. The local guest fallback can create public pastes with
+      // created_by == 'anonymous' when no Firebase session exists.
+      allow create: if (
+        request.auth != null
+        && request.resource.data.get('created_by', '') == request.auth.uid
+      ) || (
+        request.resource.data.get('created_by', '') == 'anonymous'
+        && request.resource.data.get('visibility', '') == 'public'
+      );
+
+      // Owners can edit their pastes. Anyone viewing a paste may bump the
+      // view counter by exactly one without touching any other field.
+      allow update: if (
+        request.auth != null
+        && resource.data.get('created_by', '') == request.auth.uid
+      ) || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views'])
+        && request.resource.data.get('views', -1) == resource.data.get('views', 0) + 1
+      );
+
+      allow delete: if request.auth != null
+        && resource.data.get('created_by', '') == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
+    // User profiles
+    // ---------------------------------------------------------------------
+
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // ---------------------------------------------------------------------
+    // Clipboard sync
+    // ---------------------------------------------------------------------
+
+    match /clipboards/{clipboardId} {
+      // Retrieval works from the six-character clipboard code alone.
+      allow read: if true;
+
+      allow create: if request.auth != null
+        && request.resource.data.get('created_by', '') == request.auth.uid;
+
+      allow update, delete: if request.auth != null
+        && resource.data.get('created_by', '') == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
+    // CodeLab
+    // ---------------------------------------------------------------------
+
+    match /rooms/{roomId} {
+      allow read: if isEmailUser();
+
+      allow create: if isEmailUser()
+        && request.resource.data.get('created_by', '') == authEmail()
+        && request.resource.data.get('room_id', '') == roomId
+        && request.resource.data.get('is_active', false) == true
+        && request.resource.data.get('room_name', '') is string
+        && request.resource.data.get('language', '') is string
+        && request.resource.data.get('content', '') is string;
+
+      // The owner manages room settings, status and audio moderation. Members
+      // can only update the shared code content of an active room. Ownership
+      // cannot be reassigned through an update.
+      allow update: if isEmailUser()
+        && request.resource.data.get('created_by', '') == resource.data.get('created_by', '')
+        && (
+          isRoomOwner(roomId)
+          || (
+            isRoomMember(roomId)
+            && roomField(roomId, 'is_active', false) == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content'])
+          )
+        );
+
+      allow delete: if isRoomOwner(roomId);
+
+      match /messages/{messageId} {
+        allow read: if canAccessRoom(roomId);
+
+        allow create: if canAccessRoom(roomId)
+          && request.resource.data.get('sender', '') == authEmail()
+          && request.resource.data.get('content', '') is string
+          && request.resource.data.get('content', '').size() > 0
+          && request.resource.data.get('content', '').size() <= 4000;
+
+        allow update, delete: if false;
+      }
+
+      match /members/{memberId} {
+        // Members can read the roster of their rooms. The roster query in the
+        // lobby also checks the caller's own membership document.
+        allow read: if isEmailUser();
+
+        // The owner can add any member. A signed-in user can add themselves
+        // to an active room as a regular member (joining with a room code).
+        allow create: if isEmailUser() && (
+          isRoomOwner(roomId)
+          || (
+            memberId == authEmail()
+            && request.resource.data.get('email', '') == authEmail()
+            && request.resource.data.get('role', '') == 'member'
+            && roomField(roomId, 'is_active', false) == true
+          )
+        );
+
+        allow update: if isEmailUser() && (
+          isRoomOwner(roomId)
+          || (
+            memberId == authEmail()
+            && resource.data.get('role', 'member') == 'member'
+            && request.resource.data.get('role', '') == 'member'
+            && request.resource.data.get('email', '') == authEmail()
+            && roomField(roomId, 'is_active', false) == true
+          )
+        );
+
+        // The owner can remove members. Members can leave on their own, but
+        // cannot delete an owner membership document.
+        allow delete: if isEmailUser() && (
+          isRoomOwner(roomId)
+          || (
+            memberId == authEmail()
+            && resource.data.get('role', 'member') == 'member'
+          )
+        );
+      }
+
+      match /presence/{presenceId} {
+        allow read: if canAccessRoom(roomId);
+
+        allow write: if canAccessRoom(roomId) && presenceId == authEmail();
+      }
+
+      match /cursors/{cursorId} {
+        allow read: if canAccessRoom(roomId);
+
+        allow create, update: if canAccessRoom(roomId) && cursorId == authEmail();
+
+        // Leaving a room removes the member document before the cursor, so a
+        // user can always delete their own cursor document.
+        allow delete: if isEmailUser() && cursorId == authEmail();
+      }
+
+      match /signaling/{signalId} {
+        allow read: if canAccessRoom(roomId);
+
+        allow create: if canAccessRoom(roomId)
+          && request.resource.data.get('from', '') == authEmail()
+          && request.resource.data.get('type', '') in ['offer', 'answer', 'candidate'];
+
+        // Receiving peers delete signaling documents once they are handled.
+        allow delete: if canAccessRoom(roomId);
+
+        allow update: if false;
+      }
+
+      match /execution_results/{executionId} {
+        allow read: if canAccessRoom(roomId);
+
+        allow create: if canAccessRoom(roomId)
+          && request.resource.data.get('executed_by', '') == authEmail();
+
+        allow update, delete: if false;
+      }
+
+      match /version_history/{versionId} {
+        allow read: if canAccessRoom(roomId);
+
+        allow create: if isRoomOwner(roomId)
+          && request.resource.data.get('saved_by', '') == authEmail()
+          && request.resource.data.get('content', '') is string;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}
