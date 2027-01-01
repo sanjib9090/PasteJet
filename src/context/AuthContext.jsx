@@ -118,7 +118,7 @@ export function AuthProvider({ children }) {
       setInitializing(false);
     }, AUTH_TIMEOUT_MS);
 
-    // Completes a pending popup-fallback redirect before we trust "signed out".
+    // Completes a pending sign-in redirect before we trust "signed out".
     completeRedirectSignIn()
       .then((user) => {
         if (cancelled || !user) return;

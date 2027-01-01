@@ -3,29 +3,13 @@ import {
   GoogleAuthProvider,
   OAuthProvider,
   getRedirectResult,
-  linkWithPopup,
   linkWithRedirect,
   signInAnonymously,
   signInWithCredential,
-  signInWithPopup,
   signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import { auth } from '../firebase';
-
-/** Popup failures that are worth retrying with a full-page redirect. */
-const POPUP_FALLBACK_CODES = new Set(['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment']);
-
-function canOpenPopup() {
-  return typeof window !== 'undefined' && typeof window.open === 'function';
-}
-
-/** Some in-app browsers expose Firebase popups without a working window.open. */
-function shouldFallBackToRedirect(error) {
-  if (!error) return false;
-  if (POPUP_FALLBACK_CODES.has(error.code)) return true;
-  return error.name === 'TypeError';
-}
 
 const LOCAL_GUEST_KEY = 'pastejet.guest.v1';
 
@@ -83,16 +67,16 @@ function credentialFromLinkError(error, expectedProviderId) {
   return null;
 }
 
-function redirectWithProvider(redirectFn, providerId) {
-  return async () => {
-    rememberRedirectProvider(providerId);
-    try {
-      await redirectFn();
-    } catch (error) {
-      rememberRedirectProvider(null);
-      throw error;
-    }
-  };
+function createProvider(providerId) {
+  if (providerId === 'github' || providerId === GithubAuthProvider.PROVIDER_ID) {
+    return new GithubAuthProvider();
+  }
+  if (providerId === 'google' || providerId === GoogleAuthProvider.PROVIDER_ID) {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    return provider;
+  }
+  return new OAuthProvider(providerId);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -144,72 +128,54 @@ function createLocalGuest() {
 /*  Sign-in flows                                                              */
 /* -------------------------------------------------------------------------- */
 
-async function popupOrRedirect(popupFn, redirectFn) {
-  // Skip the popup path when the browser has no window.open at all, then use a
-  // full-page redirect so sign-in still works in restricted webviews.
-  if (!canOpenPopup()) {
-    await redirectFn();
-    return { redirecting: true, user: null };
-  }
-
+/** Starts a full-page sign-in redirect, remembering the provider for recovery. */
+async function startSignInWithRedirect(authInstance, provider) {
+  rememberRedirectProvider(provider.providerId);
   try {
-    return { redirecting: false, user: (await popupFn()).user };
+    await signInWithRedirect(authInstance, provider);
   } catch (error) {
-    if (shouldFallBackToRedirect(error)) {
-      await redirectFn();
-      return { redirecting: true, user: null };
-    }
+    rememberRedirectProvider(null);
     throw error;
   }
 }
 
 /**
- * Signs in with Google or GitHub.
+ * Signs in with Google or GitHub using a full-page redirect.
+ * - Redirects work in every browser, including ones that block popups or
+ *   block third-party scripts needed by popup sign-in.
  * - When the current user is a Firebase guest, the account is linked to the
  *   guest instead of replacing it, so pastes created as a guest stay owned.
  * - If the provider account already belongs to a PasteJet user, the credential
  *   from the failed link signs into that account without a second prompt.
- * - Falls back to a full-page redirect if the popup is blocked.
  */
 export async function signInWithProvider(providerId) {
   if (!auth) throw makeAuthError('auth/not-configured', 'Firebase is not configured.');
-  const provider = providerId === 'github' ? new GithubAuthProvider() : new GoogleAuthProvider();
-  if (providerId !== 'github') provider.setCustomParameters({ prompt: 'select_account' });
-
+  const provider = createProvider(providerId);
   const current = auth.currentUser;
 
   if (current?.isAnonymous) {
+    rememberRedirectProvider(provider.providerId);
     try {
-      const result = await popupOrRedirect(
-        () => linkWithPopup(current, provider),
-        redirectWithProvider(() => linkWithRedirect(current, provider), provider.providerId),
-      );
-      if (result.user) clearLocalGuest();
-      return { ...result, upgraded: Boolean(result.user) };
+      await linkWithRedirect(current, provider);
+      return { user: null, redirecting: true, upgraded: false };
     } catch (error) {
-      if (error?.code === 'auth/provider-already-linked') {
-        return { user: current, redirecting: false, upgraded: false };
+      if (LINK_RECOVERY_CODES.has(error?.code)) {
+        const credential = credentialFromLinkError(error, provider.providerId);
+        if (credential) {
+          const result = await signInWithCredential(auth, credential);
+          rememberRedirectProvider(null);
+          clearLocalGuest();
+          return { user: result.user, redirecting: false, upgraded: false };
+        }
       }
-      if (!LINK_RECOVERY_CODES.has(error?.code)) throw error;
-
-      // The provider account already belongs to a PasteJet user. Use the
-      // credential captured by the failed link to sign into that account.
-      const credential = credentialFromLinkError(error, provider.providerId);
-      if (credential) {
-        const result = await signInWithCredential(auth, credential);
-        clearLocalGuest();
-        return { user: result.user, redirecting: false, upgraded: false };
-      }
-      // No reusable credential was returned, so try a regular sign-in.
+      // The guest could not be linked (for example a stale guest session or a
+      // provider already attached). Fall through to a normal sign-in redirect
+      // so the provider account replaces the guest.
     }
   }
 
-  const result = await popupOrRedirect(
-    () => signInWithPopup(auth, provider),
-    redirectWithProvider(() => signInWithRedirect(auth, provider), provider.providerId),
-  );
-  if (result.user) clearLocalGuest();
-  return { ...result, upgraded: false };
+  await startSignInWithRedirect(auth, provider);
+  return { user: null, redirecting: true, upgraded: false };
 }
 
 async function finishRedirectSignIn(authInstance) {
@@ -221,11 +187,19 @@ async function finishRedirectSignIn(authInstance) {
     } catch (error) {
       if (!LINK_RECOVERY_CODES.has(error?.code)) throw error;
       const credential = credentialFromLinkError(error, rememberedProviderId);
-      if (!credential) throw error;
-      // A redirect link failed because the account already exists. Finish the
-      // sign-in with the credential from the redirect instead of sending the
-      // person back to the login page.
-      result = await signInWithCredential(authInstance, credential);
+      if (credential) {
+        // A redirect link failed because the account already exists. Finish the
+        // sign-in with the credential from the redirect instead of sending the
+        // person back to the login page.
+        result = await signInWithCredential(authInstance, credential);
+      } else if (rememberedProviderId) {
+        // No reusable credential came back. A normal sign-in redirect for the
+        // same provider signs into the existing account instead of linking.
+        await startSignInWithRedirect(authInstance, createProvider(rememberedProviderId));
+        return null;
+      } else {
+        throw error;
+      }
     }
     if (result?.user) clearLocalGuest();
     return result?.user ?? null;
@@ -285,11 +259,11 @@ export async function signOutEverywhere() {
 
 const ERROR_MESSAGES = {
   'auth/not-configured': 'Firebase is not configured. Add your Firebase keys to .env and restart the app.',
-  'auth/popup-closed-by-user': 'The sign-in window was closed before finishing. Try again when you are ready.',
-  'auth/cancelled-popup-request': 'Sign-in was interrupted by another request. Please try again.',
-  'auth/popup-blocked': 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.',
+  'auth/redirect-cancelled-by-user': 'Sign-in was cancelled before it finished. Try again when you are ready.',
+  'auth/redirect-operation-pending':
+    'A sign-in is already in progress. Wait for it to finish and try again.',
   'auth/operation-not-supported-in-this-environment':
-    'This browser cannot open a sign-in window. Open PasteJet in a regular browser tab and try again.',
+    'This browser cannot complete sign-in. Open PasteJet in a regular browser tab and try again.',
   'auth/operation-not-allowed':
     'This sign-in method is not enabled for the project. Enable it in Firebase Console → Authentication → Sign-in method.',
   'auth/admin-restricted-operation':
@@ -314,9 +288,6 @@ const ERROR_MESSAGES = {
 /** Turns a Firebase error into a sentence that is safe to show to people. */
 export function getAuthErrorMessage(error, fallback = 'Something went wrong while signing in. Please try again.') {
   if (!error) return fallback;
-  if (error.name === 'TypeError' && /window\.open/i.test(String(error.message || ''))) {
-    return 'This browser cannot open a sign-in window. Open PasteJet in a regular browser tab and try again.';
-  }
   if (ERROR_MESSAGES[error.code]) return ERROR_MESSAGES[error.code];
   const raw = typeof error.message === 'string' ? error.message.replace(/^Firebase:\s*/, '').replace(/\(auth\/.*\)\.?/, '').trim() : '';
   return raw || fallback;
