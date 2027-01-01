@@ -32,8 +32,9 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/rooms/$(roomId)).data;
     }
 
-    // Hosts are signed-in accounts. New rooms store owner_uid; legacy rooms
-    // only store the email address in created_by.
+    // Hosts are live sessions, including anonymous guests, that created the
+    // room. New rooms store owner_uid; legacy rooms only store the email
+    // address in created_by, which only full accounts can match.
     function isRoomOwner(roomId) {
       let room = roomData(roomId);
       return isSignedIn()
@@ -144,9 +145,10 @@ service cloud.firestore {
       // require a participant entry created when the room is joined.
       allow read: if isSignedIn();
 
-      // Only a signed-in account with an email address can create and host a
-      // room. Guests can join, edit, chat and talk, but do not own rooms.
-      allow create: if hasEmail()
+      // Any live session, including an anonymous guest, can create a room and
+      // becomes its host. Guests have no email, so created_by stays empty for
+      // them while owner_uid carries ownership.
+      allow create: if isSignedIn()
         && request.resource.data.get('created_by', '') == authEmail()
         && request.resource.data.get('owner_uid', '') == request.auth.uid
         && request.resource.data.get('room_id', '') == roomId

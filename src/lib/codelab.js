@@ -4,32 +4,32 @@
  * remotely.
  */
 export const CODELAB_LANGUAGES = [
-  { value: 'javascript', label: 'JavaScript', version: '18.15.0' },
-  { value: 'python', label: 'Python', version: '3.10.0' },
-  { value: 'java', label: 'Java', version: '15.0.2' },
-  { value: 'cpp', label: 'C++', version: '10.2.0' },
-  { value: 'html', label: 'HTML', version: null },
-  { value: 'css', label: 'CSS', version: null },
-  { value: 'typescript', label: 'TypeScript', version: '5.0.3' },
-  { value: 'csharp', label: 'C#', version: '5.0.201' },
-  { value: 'go', label: 'Go', version: '1.16.2' },
-  { value: 'ruby', label: 'Ruby', version: '3.0.1' },
-  { value: 'php', label: 'PHP', version: '8.0.3' },
-  { value: 'swift', label: 'Swift', version: '5.3.3' },
-  { value: 'kotlin', label: 'Kotlin', version: '1.8.20' },
-  { value: 'rust', label: 'Rust', version: '1.68.2' },
-  { value: 'sql', label: 'SQL (SQLite)', version: '3.45.1' },
-  { value: 'bash', label: 'Bash', version: '5.2.0' },
-  { value: 'perl', label: 'Perl', version: '5.36.0' },
-  { value: 'lua', label: 'Lua', version: '5.4.4' },
-  { value: 'haskell', label: 'Haskell', version: '9.0.1' },
-  { value: 'scala', label: 'Scala', version: '3.1.0' },
-  { value: 'elixir', label: 'Elixir', version: '1.13.3' },
-  { value: 'dart', label: 'Dart', version: '2.16.2' },
-  { value: 'r', label: 'R', version: '4.1.3' },
-  { value: 'clojure', label: 'Clojure', version: '1.10.3' },
-  { value: 'fortran', label: 'Fortran', version: '11.1.0' },
-  { value: 'lisp', label: 'Lisp', version: '2.1.2' },
+  { value: 'javascript', label: 'JavaScript', version: '18.15.0', filename: 'main.js' },
+  { value: 'python', label: 'Python', version: '3.10.0', filename: 'main.py' },
+  { value: 'java', label: 'Java', version: '15.0.2', filename: 'Main.java' },
+  { value: 'cpp', label: 'C++', version: '10.2.0', filename: 'main.cpp' },
+  { value: 'html', label: 'HTML', version: null, filename: 'index.html' },
+  { value: 'css', label: 'CSS', version: null, filename: 'styles.css' },
+  { value: 'typescript', label: 'TypeScript', version: '5.0.3', filename: 'main.ts' },
+  { value: 'csharp', label: 'C#', version: '5.0.201', filename: 'Program.cs' },
+  { value: 'go', label: 'Go', version: '1.16.2', filename: 'main.go' },
+  { value: 'ruby', label: 'Ruby', version: '3.0.1', filename: 'main.rb' },
+  { value: 'php', label: 'PHP', version: '8.0.3', filename: 'main.php' },
+  { value: 'swift', label: 'Swift', version: '5.3.3', filename: 'main.swift' },
+  { value: 'kotlin', label: 'Kotlin', version: '1.8.20', filename: 'main.kt' },
+  { value: 'rust', label: 'Rust', version: '1.68.2', filename: 'main.rs' },
+  { value: 'sql', label: 'SQL (SQLite)', version: '3.45.1', filename: 'query.sql' },
+  { value: 'bash', label: 'Bash', version: '5.2.0', filename: 'script.sh' },
+  { value: 'perl', label: 'Perl', version: '5.36.0', filename: 'script.pl' },
+  { value: 'lua', label: 'Lua', version: '5.4.4', filename: 'main.lua' },
+  { value: 'haskell', label: 'Haskell', version: '9.0.1', filename: 'Main.hs' },
+  { value: 'scala', label: 'Scala', version: '3.1.0', filename: 'Main.scala' },
+  { value: 'elixir', label: 'Elixir', version: '1.13.3', filename: 'main.exs' },
+  { value: 'dart', label: 'Dart', version: '2.16.2', filename: 'main.dart' },
+  { value: 'r', label: 'R', version: '4.1.3', filename: 'main.r' },
+  { value: 'clojure', label: 'Clojure', version: '1.10.3', filename: 'main.clj' },
+  { value: 'fortran', label: 'Fortran', version: '11.1.0', filename: 'main.f90' },
+  { value: 'lisp', label: 'Lisp', version: '2.1.2', filename: 'main.lisp' },
 ];
 
 export const DEFAULT_CODELAB_LANGUAGE = 'javascript';
@@ -43,6 +43,11 @@ export function getCodeLabLanguage(value) {
 
 export function getCodeLabLanguageLabel(value) {
   return getCodeLabLanguage(value)?.label ?? 'Plain text';
+}
+
+/** File-style tab name shown above the editor for a language. */
+export function getCodeLabFilename(value) {
+  return getCodeLabLanguage(value)?.filename ?? 'main.txt';
 }
 
 /** Languages without a runtime version are edit-only. */
@@ -75,14 +80,16 @@ export function getRoomOwnerName(room) {
 }
 
 /**
- * Only a signed-in full account can host and moderate a room. New rooms carry
- * `owner_uid`; older rooms are matched by the email stored in `created_by`.
+ * Hosts own rooms through `owner_uid`. Anonymous guests who create a room own
+ * it too, while the on-device fallback guest cannot hold live rooms. Legacy
+ * rooms without `owner_uid` match full accounts by the email in `created_by`.
  */
 export function isRoomOwner(room, user) {
   if (!room || !user) return false;
-  if (user.isAnonymous || user.isLocalGuest) return false;
+  if (user.isLocalGuest) return false;
   const ownerUid = getRoomOwnerUid(room);
   if (ownerUid && ownerUid === user.uid) return true;
+  if (user.isAnonymous) return false;
   const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
   const createdBy = typeof room.created_by === 'string' ? room.created_by.trim().toLowerCase() : '';
   return Boolean(email && createdBy && email === createdBy);

@@ -136,7 +136,7 @@ export default function PeopleList({
       : `${sorted.length} people in this room`;
 
   return (
-    <div className={cn('flex min-h-0 flex-col', className)}>
+    <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
         <p className="text-[12px] text-muted">{summary}</p>
         {isOwner && (onMuteAll || onUnmuteAll) && others.length > 0 && (
@@ -267,7 +267,6 @@ export default function PeopleList({
                       <p className="mt-0.5 flex items-center gap-1 text-[11.5px] text-muted">
                         {muted && <MicOff className="h-3 w-3 shrink-0 text-warning" aria-hidden="true" />}
                         {status}
-                        {!onlineMap && !person.isGuest && person.email ? ` · ${person.email}` : ''}
                       </p>
 
                       {connected && onVolumeChange && (

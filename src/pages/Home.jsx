@@ -330,9 +330,8 @@ export default function Home() {
                 </Button>
               </form>
               <p className="mt-2.5 text-center text-[12.5px] leading-relaxed text-subtle">
-                {isFullAccount
-                  ? 'Opens CodeLab with this code. A fresh code starts a room you host and moderate.'
-                  : 'Enter a room code to join as a guest. A fresh code opens CodeLab, where hosting needs a quick sign in.'}
+                Opens CodeLab with this code. An existing room lets you join right away; a fresh
+                code starts a room you host and moderate, no account needed.
               </p>
             </div>
           </div>

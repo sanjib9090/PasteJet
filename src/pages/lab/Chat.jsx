@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, MessageSquare, Send } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { AlertCircle, Send } from 'lucide-react';
 import { Input } from '../../components/ui/input';
 import { Button } from '../../components/ui/button';
 import { toDate } from '../../lib/dates';
@@ -20,10 +19,12 @@ export default function Chat({ messages, currentUid, onSend }) {
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const endRef = useRef(null);
+  const listRef = useRef(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' });
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop = list.scrollHeight;
   }, [messages.length]);
 
   const handleSubmit = async (event) => {
@@ -44,56 +45,53 @@ export default function Chat({ messages, currentUid, onSend }) {
   };
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-center gap-2 space-y-0 p-4 pb-3 sm:p-4 sm:pb-3">
-        <MessageSquare className="h-4 w-4 text-accent" aria-hidden="true" />
-        <CardTitle className="text-sm">Chat</CardTitle>
-      </CardHeader>
-      <CardContent className="p-4 pt-0 sm:p-4 sm:pt-0">
-        <div
-          className="flex max-h-64 min-h-[140px] flex-col gap-2.5 overflow-y-auto pr-1"
-          role="log"
-          aria-live="polite"
-          aria-label="Room chat messages"
-        >
-          {messages.length === 0 ? (
-            <p className="my-auto text-center text-[13px] text-muted">
-              No messages yet. Say hello.
-            </p>
-          ) : (
-            messages.map((item) => {
-              const own = item.sender === currentUid;
-              return (
-                <div
-                  key={item.id}
-                  className={cn('flex flex-col gap-0.5', own ? 'items-end' : 'items-start')}
-                >
-                  {!own && (
-                    <span className="px-1 text-[11px] text-muted">
-                      {item.displayName || 'Guest'}
-                    </span>
-                  )}
-                  <div
-                    className={cn(
-                      'max-w-[88%] whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-[13px] leading-relaxed',
-                      own
-                        ? 'rounded-br-sm bg-accent text-accent-fg'
-                        : 'rounded-bl-sm border border-border bg-surface-2 text-text',
-                    )}
-                  >
-                    {item.content}
-                  </div>
-                  <span className="px-1 text-[10px] text-subtle">
-                    {formatMessageTime(item.timestamp)}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        ref={listRef}
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4"
+        role="log"
+        aria-live="polite"
+        aria-label="Room chat messages"
+      >
+        {messages.length === 0 ? (
+          <div className="my-auto text-center">
+            <p className="text-[13px] font-medium text-text">No messages yet</p>
+            <p className="mt-1 text-[12px] text-muted">Say hello to everyone in the room.</p>
+          </div>
+        ) : (
+          messages.map((item) => {
+            const own = item.sender === currentUid;
+            return (
+              <div
+                key={item.id}
+                className={cn('flex flex-col gap-1', own ? 'items-end' : 'items-start')}
+              >
+                {!own && (
+                  <span className="px-1 text-[11px] font-medium text-muted">
+                    {item.displayName || 'Guest'}
                   </span>
+                )}
+                <div
+                  className={cn(
+                    'max-w-[88%] whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-[13px] leading-relaxed',
+                    own
+                      ? 'rounded-br-sm bg-accent text-accent-fg'
+                      : 'rounded-bl-sm border border-border bg-surface-2 text-text',
+                  )}
+                >
+                  {item.content}
                 </div>
-              );
-            })
-          )}
-          <div ref={endRef} />
-        </div>
+                <span className="px-1 text-[10px] text-subtle">
+                  {formatMessageTime(item.timestamp)}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
 
-        <form onSubmit={handleSubmit} className="mt-3 flex items-center gap-2">
+      <div className="shrink-0 border-t border-border bg-surface-2/30 p-3">
+        <form onSubmit={handleSubmit} className="flex items-center gap-2">
           <Input
             value={message}
             onChange={(event) => {
@@ -111,7 +109,7 @@ export default function Chat({ messages, currentUid, onSend }) {
             size="icon"
             disabled={sending || !message.trim()}
             aria-label="Send message"
-            className="shrink-0"
+            className="h-9 w-9 shrink-0"
           >
             <Send className="h-4 w-4" aria-hidden="true" />
           </Button>
@@ -123,7 +121,7 @@ export default function Chat({ messages, currentUid, onSend }) {
             {error}
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }

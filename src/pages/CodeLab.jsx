@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Pencil, X } from 'lucide-react';
 import { db } from '../firebase';
 import {
   addDoc,
@@ -26,7 +27,9 @@ import {
   canRunCodeLabLanguage,
   cleanGuestName,
   getBannedUsers,
+  getCodeLabFilename,
   getCodeLabLanguage,
+  getCodeLabLanguageLabel,
   getDefaultGuestName,
   getRoomCreatedAt,
   isRoomBanned,
@@ -39,12 +42,13 @@ import {
 import { toDate } from '../lib/dates';
 import { getUserDisplayName } from '../lib/user';
 import { cn } from '../lib/utils';
-import { Modal } from '../components/ui/modal';
+import { playSound, readSoundEnabled, unlockSounds, writeSoundEnabled } from '../lib/sounds';
+import { useRoomAudio } from '../hooks/useRoomAudio';
+import { Button } from '../components/ui/button';
 import Header from './lab/Header';
 import CodeEditor from './lab/CodeEditor';
-import Chat from './lab/Chat';
-import AudioChat from './lab/AudioChat';
-import PeopleList from './lab/PeopleList';
+import RoomSidebar from './lab/RoomSidebar';
+import NameEditor from './lab/NameEditor';
 import RoomSettingsModal from './lab/RoomSettingsModal';
 import VersionHistoryModal from './lab/VersionhistoryModal';
 import CreateRoomForm from './lab/CreateRoomForm';
@@ -177,8 +181,10 @@ export default function CodeLab() {
   const [participants, setParticipants] = useState([]);
   const [cursors, setCursors] = useState({});
   const [versionHistory, setVersionHistory] = useState([]);
-  const [showChat, setShowChat] = useState(false);
-  const [showPeople, setShowPeople] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState('chat');
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [soundEnabled, setSoundEnabled] = useState(() => readSoundEnabled());
+  const [editingName, setEditingName] = useState(false);
   const [showRoomSettings, setShowRoomSettings] = useState(false);
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const [joinPrefill, setJoinPrefill] = useState(null);
@@ -190,6 +196,11 @@ export default function CodeLab() {
   const userRef = useRef(null);
   const displayNameRef = useRef('');
   const loadRoomsRef = useRef(null);
+  const sidebarRef = useRef(null);
+  const sidebarTabRef = useRef('chat');
+  const soundEnabledRef = useRef(soundEnabled);
+  const participantBaselineRef = useRef(null);
+  const messageBaselineRef = useRef(null);
   const roomIdRef = useRef(null);
   const codeRef = useRef('');
   const editSeqRef = useRef(0);
@@ -217,9 +228,18 @@ export default function CodeLab() {
   participantsRef.current = participants;
   userRef.current = user;
   displayNameRef.current = displayName;
+  sidebarTabRef.current = sidebarTab;
+  soundEnabledRef.current = soundEnabled;
 
   const roomId = currentRoom?.room_id || '';
   const isOwner = isRoomOwner(currentRoom, user);
+  const audio = useRoomAudio({
+    roomId,
+    userId: canUseFirestore ? uid : '',
+    displayName,
+  });
+  const audioError = audio.error;
+  const clearAudioError = audio.clearError;
 
   useEffect(() => {
     if (!uid || !isGuest) {
@@ -246,6 +266,41 @@ export default function CodeLab() {
       }, 4000);
     }
   }, []);
+
+  // Surface microphone or audio errors through the shared notice banner.
+  useEffect(() => {
+    if (!audioError) return;
+    showNotice(audioError, 'error');
+    clearAudioError();
+  }, [audioError, clearAudioError, showNotice]);
+
+  const toggleSound = useCallback(() => {
+    const next = !soundEnabledRef.current;
+    soundEnabledRef.current = next;
+    writeSoundEnabled(next);
+    if (next) unlockSounds();
+    setSoundEnabled(next);
+  }, []);
+
+  const selectSidebarTab = useCallback((tab) => {
+    setSidebarTab(tab);
+    sidebarTabRef.current = tab;
+    if (tab === 'chat') setUnreadCount(0);
+  }, []);
+
+  const openSidebarTab = useCallback(
+    (tab) => {
+      selectSidebarTab(tab);
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 1023px)').matches
+      ) {
+        sidebarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    },
+    [selectSidebarTab],
+  );
 
   const clearSyncTimers = useCallback(() => {
     clearTimeout(pendingTimerRef.current);
@@ -300,8 +355,12 @@ export default function CodeLab() {
       setVersionHistory([]);
       setExecution({ output: '', error: '' });
       setIsExecuting(false);
-      setShowChat(false);
-      setShowPeople(false);
+      setSidebarTab('chat');
+      sidebarTabRef.current = 'chat';
+      setUnreadCount(0);
+      setEditingName(false);
+      participantBaselineRef.current = null;
+      messageBaselineRef.current = null;
       setShowRoomSettings(false);
       setShowVersionHistory(false);
       setJoinPrefill(null);
@@ -416,8 +475,12 @@ export default function CodeLab() {
       setVersionHistory([]);
       setExecution({ output: '', error: '' });
       setIsExecuting(false);
-      setShowChat(false);
-      setShowPeople(false);
+      setSidebarTab('chat');
+      sidebarTabRef.current = 'chat';
+      setUnreadCount(0);
+      setEditingName(false);
+      participantBaselineRef.current = null;
+      messageBaselineRef.current = null;
       setShowRoomSettings(false);
       setShowVersionHistory(false);
       setJoinPrefill(null);
@@ -510,9 +573,10 @@ export default function CodeLab() {
       password = '',
       roomId: presetRoomId = '',
     }) => {
-      if (!isFullAccount || !canUseFirestore) {
-        throw new Error('Sign in with Google or GitHub to host a room.');
+      if (!canUseFirestore || !uid) {
+        throw new Error('Sign in to host a room from this browser.');
       }
+      unlockSounds();
       const trimmedName = String(name || '').trim();
       if (!trimmedName) throw new Error('Give the room a name.');
       if (trimmedName.length > 80) throw new Error('Room names can be up to 80 characters.');
@@ -575,7 +639,7 @@ export default function CodeLab() {
           uid,
           displayName: hostName,
           email: user?.email || '',
-          isGuest: false,
+          isGuest: Boolean(isGuest),
           role: 'owner',
           joined_at: nowIso,
         });
@@ -586,13 +650,14 @@ export default function CodeLab() {
       enterRoom(roomData);
       return roomData;
     },
-    [canUseFirestore, displayName, enterRoom, isFullAccount, uid, user],
+    [canUseFirestore, displayName, enterRoom, isGuest, uid, user],
   );
 
   const handleJoinByCode = useCallback(
     async (rawCode, password = '') => {
       const codeValue = normalizeCode(rawCode);
       if (!isCompleteCode(codeValue)) throw new Error('Enter the six-character room code.');
+      unlockSounds();
 
       let snapshot;
       try {
@@ -620,6 +685,7 @@ export default function CodeLab() {
 
   const enterListedRoom = useCallback(
     async (listedRoomId) => {
+      unlockSounds();
       const dropRoom = () => {
         setMyRooms((prev) => prev.filter((item) => item.room_id !== listedRoomId));
         setOpenRooms((prev) => prev.filter((item) => item.room_id !== listedRoomId));
@@ -740,6 +806,27 @@ export default function CodeLab() {
           console.warn('Could not flush code before leaving', error);
         }
       }
+
+      // Audio signaling documents are only readable while still a participant,
+      // so clear any pending ones before the participant entry is removed.
+      try {
+        const signalingRef = collection(db, 'rooms', targetRoomId, 'signaling');
+        const [fromSnap, toSnap] = await Promise.all([
+          getDocs(query(signalingRef, where('from', '==', uid))),
+          getDocs(query(signalingRef, where('to', '==', uid))),
+        ]);
+        const stale = new Map();
+        fromSnap.forEach((signalDoc) => stale.set(signalDoc.id, signalDoc.ref));
+        toSnap.forEach((signalDoc) => stale.set(signalDoc.id, signalDoc.ref));
+        await Promise.allSettled([...stale.values()].map((ref) => deleteDoc(ref)));
+      } catch (error) {
+        console.warn('Could not clean up audio signaling on leave', error);
+      }
+
+      // Detach room listeners and return to the lobby before the cleanup writes
+      // finish so no listener reacts to our own removal.
+      flushSync(() => exitRoom());
+    } finally {
       try {
         await deleteDoc(doc(db, 'rooms', targetRoomId, 'participants', uid));
       } catch (error) {
@@ -755,8 +842,7 @@ export default function CodeLab() {
       } catch (error) {
         console.warn('Could not remove cursor on leave', error);
       }
-    } finally {
-      exitRoom();
+      if (loadRoomsRef.current) loadRoomsRef.current();
       leavingRef.current = false;
     }
   }, [exitRoom, uid]);
@@ -1249,6 +1335,11 @@ export default function CodeLab() {
     [copyText],
   );
 
+  const handleCopyEditorCode = useCallback(
+    () => copyText(codeRef.current, 'editor'),
+    [copyText],
+  );
+
   const handleCodeChange = useCallback(
     (nextValue) => {
       if (!roomIdRef.current) return;
@@ -1267,7 +1358,6 @@ export default function CodeLab() {
   );
 
   const clearExecution = useCallback(() => setExecution({ output: '', error: '' }), []);
-  const closePeople = useCallback(() => setShowPeople(false), []);
   const closeRoomSettings = useCallback(() => setShowRoomSettings(false), []);
   const closeVersionHistory = useCallback(() => setShowVersionHistory(false), []);
   const goToSignIn = useCallback(
@@ -1288,7 +1378,8 @@ export default function CodeLab() {
   }, [canUseFirestore, loadRooms]);
 
   // Handle /codelab?room=CODE links: join open rooms as a guest, create missing
-  // rooms for signed-in hosts, or prefill the join form when a password is needed.
+  // rooms for any live session (guests included), or prefill the join form when
+  // a password is needed.
   useEffect(() => {
     const search = location.search;
     const params = new URLSearchParams(search);
@@ -1343,15 +1434,6 @@ export default function CodeLab() {
       if (cancelled || roomIdRef.current) return;
 
       if (!snapshot.exists()) {
-        if (!isFullAccount) {
-          prefillsJoinForm(
-            codeValue,
-            `No room uses the code ${codeValue} yet. Check the code, or sign in to host a room with it.`,
-          );
-          showNotice(`No room uses the code ${codeValue} yet.`, 'info');
-          cleanUrl();
-          return;
-        }
         try {
           await createRoom({
             name: `Room ${codeValue}`,
@@ -1403,7 +1485,6 @@ export default function CodeLab() {
   }, [
     canUseFirestore,
     createRoom,
-    isFullAccount,
     joinRoom,
     location.search,
     navigate,
@@ -1477,6 +1558,28 @@ export default function CodeLab() {
         });
         setParticipants(list);
 
+        // Sound cues for people arriving and leaving, measured against the
+        // first snapshot so joining the room itself stays quiet.
+        const nextIds = new Set(list.map((person) => person.uid));
+        const baseline = participantBaselineRef.current;
+        if (!baseline) {
+          participantBaselineRef.current = nextIds;
+        } else {
+          let joined = false;
+          let left = false;
+          nextIds.forEach((id) => {
+            if (id !== uid && !baseline.has(id)) joined = true;
+          });
+          baseline.forEach((id) => {
+            if (id !== uid && !nextIds.has(id)) left = true;
+          });
+          participantBaselineRef.current = nextIds;
+          if (soundEnabledRef.current) {
+            if (joined) playSound('join');
+            if (left) playSound('leave');
+          }
+        }
+
         const hasSelf = list.some((person) => person.uid === uid);
         const ownerNow = isRoomOwner(currentRoomRef.current, userRef.current);
         if (!hasSelf && !ownerNow && !leavingRef.current) {
@@ -1496,6 +1599,23 @@ export default function CodeLab() {
         }));
         list.sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
         setChatMessages(list);
+
+        // New messages from other people play a cue and count as unread while
+        // the chat tab is not open in the sidebar.
+        const baseline = messageBaselineRef.current;
+        if (!baseline) {
+          messageBaselineRef.current = new Set(list.map((item) => item.id));
+          return;
+        }
+        const fresh = list.filter((item) => item.id && !baseline.has(item.id));
+        if (fresh.length === 0) return;
+        fresh.forEach((item) => baseline.add(item.id));
+        const incoming = fresh.filter((item) => item.sender !== uid);
+        if (incoming.length === 0) return;
+        if (soundEnabledRef.current) playSound('message');
+        if (sidebarTabRef.current !== 'chat') {
+          setUnreadCount((count) => count + incoming.length);
+        }
       },
       (error) => console.warn('Chat listener failed', error),
     );
@@ -1618,12 +1738,13 @@ export default function CodeLab() {
   if (!uid) return null;
 
   const canRun = canRunCodeLabLanguage(currentRoom?.language);
+  const nameInitial = (displayName || 'G').trim().charAt(0).toUpperCase();
 
   return (
     <div
       className={cn(
-        'mx-auto w-full px-4 sm:px-6',
-        currentRoom ? 'max-w-7xl py-6 sm:py-8' : 'max-w-5xl py-8 sm:py-12',
+        'mx-auto w-full max-w-6xl px-4 sm:px-6',
+        currentRoom ? 'py-5 sm:py-6' : 'py-8 sm:py-12',
       )}
     >
       <NoticeBanner notice={notice} onDismiss={dismissNotice} />
@@ -1634,19 +1755,22 @@ export default function CodeLab() {
             room={currentRoom}
             isOwner={isOwner}
             isGuest={isGuest}
+            participants={participants}
             copied={copied}
             onCopyCode={() => handleCopyCode(currentRoom.room_id)}
             onCopyLink={() => handleCopyLink(currentRoom.room_id)}
             onLeave={leaveRoom}
-            showChat={showChat}
-            onToggleChat={() => setShowChat((value) => !value)}
+            activeTab={sidebarTab}
+            onOpenSidebarTab={openSidebarTab}
+            unreadCount={unreadCount}
+            soundEnabled={soundEnabled}
+            onToggleSound={toggleSound}
+            audio={audio}
             onOpenHistory={() => setShowVersionHistory(true)}
-            onOpenPeople={() => setShowPeople(true)}
-            peopleCount={participants.length}
             onOpenSettings={() => setShowRoomSettings(true)}
           />
 
-          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
             <div className="min-w-0">
               <CodeEditor
                 code={code}
@@ -1659,49 +1783,50 @@ export default function CodeLab() {
                 syncState={syncState}
                 execution={execution}
                 onClearOutput={clearExecution}
+                filename={getCodeLabFilename(currentRoom.language)}
+                languageLabel={getCodeLabLanguageLabel(currentRoom.language)}
+                copied={copied === 'editor'}
+                onCopyCode={handleCopyEditorCode}
               />
             </div>
 
-            <aside className="flex min-w-0 flex-col gap-4">
-              <AudioChat
-                roomId={currentRoom.room_id}
-                userId={uid}
-                displayName={displayName}
-                isAdmin={isOwner}
+            <aside
+              ref={sidebarRef}
+              className="flex h-[440px] min-h-0 min-w-0 scroll-mt-24 flex-col sm:h-[500px] lg:sticky lg:top-[4.5rem] lg:h-[calc(100vh_-_6.5rem)] lg:min-h-[520px] lg:max-h-[720px]"
+            >
+              <RoomSidebar
+                className="h-full"
+                activeTab={sidebarTab}
+                onTabChange={selectSidebarTab}
+                unreadCount={unreadCount}
+                peopleCount={participants.length}
+                chatProps={{
+                  messages: chatMessages,
+                  currentUid: uid,
+                  onSend: handleSendMessage,
+                }}
+                peopleProps={{
+                  participants,
+                  currentUid: uid,
+                  isOwner,
+                  mutedUsers: currentRoom.mutedUsers || [],
+                  bannedUsers: getBannedUsers(currentRoom),
+                  onlineUsers: audio.onlineUsers,
+                  connectedIds: audio.connectedIds,
+                  volumes: audio.volumes,
+                  onVolumeChange: audio.handleVolumeChange,
+                  onMuteToggle: toggleParticipantMuted,
+                  onMuteAll: muteAllParticipants,
+                  onUnmuteAll: unmuteAllParticipants,
+                  onRemove: removeParticipant,
+                  onUnban: unbanUser,
+                  onRenameSelf: renameSelf,
+                  canEditName: isGuest && canUseFirestore,
+                  currentName: displayName,
+                }}
               />
-              {showChat && (
-                <Chat messages={chatMessages} currentUid={uid} onSend={handleSendMessage} />
-              )}
             </aside>
           </div>
-
-          {showPeople && (
-            <Modal
-              open
-              onClose={closePeople}
-              title="People"
-              description="Everyone in this room. The host can mute or remove people."
-              size="lg"
-              bodyClassName="p-0"
-            >
-              <PeopleList
-                participants={participants}
-                currentUid={uid}
-                isOwner={isOwner}
-                mutedUsers={currentRoom.mutedUsers || []}
-                bannedUsers={getBannedUsers(currentRoom)}
-                onMuteToggle={toggleParticipantMuted}
-                onMuteAll={muteAllParticipants}
-                onUnmuteAll={unmuteAllParticipants}
-                onRemove={removeParticipant}
-                onUnban={unbanUser}
-                onRenameSelf={renameSelf}
-                canEditName={isGuest && canUseFirestore}
-                currentName={displayName}
-                className="max-h-[70vh]"
-              />
-            </Modal>
-          )}
 
           {showRoomSettings && isOwner && (
             <RoomSettingsModal
@@ -1734,12 +1859,50 @@ export default function CodeLab() {
             </h1>
             <p className="mt-4 text-[15px] leading-relaxed text-muted">
               Shared rooms with live editing, chat, audio and built-in code runs. Join with a room
-              code as a guest, or sign in to host and moderate your own room.
+              code or start a room of your own. No account needed.
             </p>
+
+            {isGuest && (
+              <div className="mt-5">
+                {editingName ? (
+                  <NameEditor
+                    className="w-full max-w-xs"
+                    initialName={displayName}
+                    onSave={async (name) => {
+                      await renameSelf(name);
+                      setEditingName(false);
+                      showNotice('Name updated.', 'success');
+                    }}
+                    onCancel={() => setEditingName(false)}
+                  />
+                ) : (
+                  <div className="inline-flex items-center gap-2 rounded-full border border-border bg-surface-2/60 py-1 pl-1 pr-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent"
+                    >
+                      {nameInitial}
+                    </span>
+                    <span className="text-[12.5px] text-muted">
+                      You are <span className="font-medium text-text">{displayName}</span>
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="h-7 w-7 rounded-full"
+                      onClick={() => setEditingName(true)}
+                      aria-label="Edit your display name"
+                      title="Edit your display name"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           </header>
 
           <div className="mt-8 grid items-start gap-5 lg:grid-cols-2">
-            <CreateRoomForm onCreate={createRoom} canCreate={isFullAccount} onSignIn={goToSignIn} />
             <JoinRoomForm
               key={joinPrefill?.nonce ?? 'join'}
               initialCode={joinPrefill?.code || ''}
@@ -1748,6 +1911,7 @@ export default function CodeLab() {
               disabled={!canUseFirestore}
               onSignIn={goToSignIn}
             />
+            <CreateRoomForm onCreate={createRoom} canCreate={canUseFirestore} onSignIn={goToSignIn} />
           </div>
 
           <div className="mt-8">
@@ -1763,6 +1927,7 @@ export default function CodeLab() {
               copied={copied}
               currentUser={user}
               canUseFirestore={canUseFirestore}
+              onSignIn={goToSignIn}
             />
           </div>
         </>

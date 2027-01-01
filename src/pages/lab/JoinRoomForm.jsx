@@ -41,15 +41,17 @@ export default function JoinRoomForm({
   };
 
   return (
-    <Card>
-      <CardHeader className="p-5 pb-4 sm:p-6 sm:pb-4">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <LogIn className="h-4 w-4 text-accent" aria-hidden="true" />
-          Join a room
-        </CardTitle>
-        <p className="text-[13px] text-muted">
-          Have a room code? Jump in as a guest to edit, chat and talk.
-        </p>
+    <Card className="border-t-2 border-t-accent">
+      <CardHeader className="flex-row items-start gap-3 space-y-0 p-5 pb-4 sm:p-6 sm:pb-4">
+        <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent-soft text-accent">
+          <LogIn className="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div className="min-w-0">
+          <CardTitle className="text-base">Join a room</CardTitle>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted">
+            Have a room code? Jump in as a guest to edit, chat and talk. No account needed.
+          </p>
+        </div>
       </CardHeader>
       <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
@@ -63,7 +65,13 @@ export default function JoinRoomForm({
                 </span>
               </p>
               {onSignIn && (
-                <Button type="button" variant="secondary" size="sm" className="mt-2.5" onClick={onSignIn}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="mt-2.5"
+                  onClick={onSignIn}
+                >
                   <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                   Sign in
                 </Button>
@@ -93,7 +101,7 @@ export default function JoinRoomForm({
               autoCapitalize="characters"
               spellCheck={false}
               disabled={disabled}
-              className="font-mono uppercase tracking-[0.3em] placeholder:tracking-[0.3em]"
+              className="h-11 font-mono text-[15px] uppercase tracking-[0.28em] placeholder:text-[15px] placeholder:tracking-[0.28em] placeholder:text-subtle"
             />
           </div>
 
@@ -121,7 +129,11 @@ export default function JoinRoomForm({
             </p>
           )}
 
-          <Button type="submit" className="w-full" disabled={disabled || submitting || !isCompleteCode(code)}>
+          <Button
+            type="submit"
+            className="h-11 w-full"
+            disabled={disabled || submitting || !isCompleteCode(code)}
+          >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
