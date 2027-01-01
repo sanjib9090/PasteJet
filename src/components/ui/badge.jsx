@@ -1,26 +1,26 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
 
-const Badge = React.forwardRef(({ className, variant = 'default', ...props }, ref) => {
-  const variants = {
-    default: 'bg-primary hover:bg-primary/80 border-transparent text-primary-foreground',
-    secondary: 'bg-secondary hover:bg-secondary/80 border-transparent text-secondary-foreground',
-    destructive: 'bg-destructive hover:bg-destructive/80 border-transparent text-destructive-foreground',
-    outline: 'text-foreground border-border',
-  };
+const VARIANT_CLASSES = {
+  default: 'border-accent/25 bg-accent/10 text-accent',
+  outline: 'border-border text-muted',
+  secondary: 'border-border bg-surface-2 text-muted',
+  success: 'border-success/25 bg-success/10 text-success',
+  warning: 'border-warning/25 bg-warning/10 text-warning',
+  danger: 'border-danger/25 bg-danger/10 text-danger',
+};
 
-  return (
-    <div
-      ref={ref}
-      className={cn(
-        'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
-        variants[variant],
-        className
-      )}
-      {...props}
-    />
-  );
-});
+const Badge = React.forwardRef(({ className, variant = 'default', ...props }, ref) => (
+  <span
+    ref={ref}
+    className={cn(
+      'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-[1.4]',
+      VARIANT_CLASSES[variant] ?? VARIANT_CLASSES.default,
+      className,
+    )}
+    {...props}
+  />
+));
 Badge.displayName = 'Badge';
 
 export { Badge };

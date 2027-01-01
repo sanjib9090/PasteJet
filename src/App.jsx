@@ -15,46 +15,6 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Get theme from localStorage, default to 'dark'
-  const theme = localStorage.getItem('theme') && ['dark', 'orange', 'green'].includes(localStorage.getItem('theme'))
-    ? localStorage.getItem('theme')
-    : 'dark';
-
-  // Define theme styles matching Layout.jsx
-  const getThemeClasses = () => {
-    switch (theme) {
-      case 'green':
-        return {
-          background: 'bg-gradient-to-br from-emerald-50 via-green-50 to-teal-100',
-          spinnerBorder: 'border-emerald-200/50',
-          spinnerTop: 'border-t-emerald-600',
-          text: 'text-gray-600',
-          errorBg: 'bg-emerald-50',
-          errorText: 'text-red-600'
-        };
-      case 'orange':
-        return {
-          background: 'bg-gradient-to-br from-rose-50 via-orange-50 to-pink-100',
-          spinnerBorder: 'border-orange-200/50',
-          spinnerTop: 'border-t-orange-600',
-          text: 'text-gray-600',
-          errorBg: 'bg-orange-50',
-          errorText: 'text-red-600'
-        };
-      default: // dark
-        return {
-          background: 'bg-gradient-to-br from-gray-900 via-blue-900 to-purple-900',
-          spinnerBorder: 'border-gray-700/50',
-          spinnerTop: 'border-t-purple-400',
-          text: 'text-white',
-          errorBg: 'bg-gray-900',
-          errorText: 'text-red-400'
-        };
-    }
-  };
-
-  const themeClasses = getThemeClasses();
-
   useEffect(() => {
     console.log('Auth check started:', new Date().toISOString());
     const timeout = setTimeout(() => {
@@ -85,31 +45,22 @@ function App() {
 
   if (loading) {
     return (
-      <div
-        className={`flex justify-center items-center h-screen m-0 ${themeClasses.background}`}
-      >
+      <div className="flex min-h-screen items-center justify-center bg-bg">
         <div
-          className={`border-4 ${themeClasses.spinnerBorder} ${themeClasses.spinnerTop} rounded-full w-12 h-12 animate-spin`}
-        ></div>
-        <style>
-          {`
-            html, body {
-              margin: 0;
-              padding: 0;
-              height: 100%;
-            }
-          `}
-        </style>
+          role="status"
+          aria-label="Loading"
+          className="h-8 w-8 animate-spin rounded-full border-2 border-border border-t-accent"
+        />
       </div>
     );
   }
 
   if (error) {
     return (
-      <div
-        className={`text-center p-5 ${themeClasses.errorBg} ${themeClasses.text} min-h-screen`}
-      >
-        Error: {error}
+      <div className="flex min-h-screen items-center justify-center bg-bg p-6">
+        <div className="max-w-sm rounded-xl border border-danger/30 bg-danger/10 px-5 py-4 text-center text-sm text-danger">
+          {error}
+        </div>
       </div>
     );
   }
