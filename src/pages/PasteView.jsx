@@ -30,36 +30,12 @@ import { db } from '../firebase';
 import { collection, doc, getDoc, getDocs, increment, query, updateDoc, where } from 'firebase/firestore';
 import { isPasswordProtected, verifyPassword } from '../lib/passwords';
 import { getLanguageExtension, getLanguageLabel } from '../lib/languages';
+import { copyToClipboard } from '../lib/clipboard';
+import { formatDate, toDate } from '../lib/dates';
 import { cn } from '../lib/utils';
-
-const DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-});
 
 const TOOLBAR_BUTTON =
   'inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60';
-
-/** Accepts Firestore Timestamps, Dates, millisecond numbers and ISO strings. */
-function toDate(value) {
-  if (!value) return null;
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  if (typeof value?.toDate === 'function') {
-    try {
-      const date = value.toDate();
-      return date instanceof Date && !Number.isNaN(date.getTime()) ? date : null;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof value === 'number' || typeof value === 'string') {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date;
-  }
-  if (typeof value.seconds === 'number') return new Date(value.seconds * 1000);
-  return null;
-}
 
 /** Only metadata that is safe to keep in React state; content and hashes stay in a ref. */
 function toMeta(data) {
@@ -75,15 +51,6 @@ function toMeta(data) {
   };
 }
 
-function formatDate(date) {
-  if (!date) return '';
-  try {
-    return DATE_FORMATTER.format(date);
-  } catch {
-    return date.toLocaleDateString();
-  }
-}
-
 function buildFilename(title, language) {
   const extension = getLanguageExtension(language);
   const base = String(title || '')
@@ -95,33 +62,6 @@ function buildFilename(title, language) {
     .trim();
   const name = base || 'paste';
   return name.toLowerCase().endsWith(`.${extension}`) ? name : `${name}.${extension}`;
-}
-
-function legacyCopy(text) {
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.setAttribute('readonly', '');
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  document.body.appendChild(textarea);
-  try {
-    textarea.select();
-    if (!document.execCommand('copy')) throw new Error('Copy failed');
-  } finally {
-    textarea.remove();
-  }
-}
-
-async function writeToClipboard(text) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Permission denied or the document lost focus: try the legacy path.
-    }
-  }
-  legacyCopy(text);
 }
 
 function StatusPanel({ icon: Icon, title, description, children }) {
@@ -240,7 +180,7 @@ export default function PasteView({ theme = 'dark' }) {
   useEffect(() => {
     if (!meta?.title) return undefined;
     const previous = document.title;
-    document.title = `${meta.title} — PasteJet`;
+    document.title = `${meta.title} - PasteJet`;
     return () => {
       document.title = previous;
     };
@@ -296,7 +236,7 @@ export default function PasteView({ theme = 'dark' }) {
   const copyLink = async () => {
     window.clearTimeout(linkTimerRef.current);
     try {
-      await writeToClipboard(window.location.href);
+      await copyToClipboard(window.location.href);
       setLinkCopy('copied');
     } catch {
       setLinkCopy('failed');
@@ -307,7 +247,7 @@ export default function PasteView({ theme = 'dark' }) {
   const copyCode = async () => {
     window.clearTimeout(codeTimerRef.current);
     try {
-      await writeToClipboard(content);
+      await copyToClipboard(content);
       setCodeCopy('copied');
     } catch {
       setCodeCopy('failed');
