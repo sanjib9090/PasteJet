@@ -4,13 +4,30 @@ import { getFirestore } from 'firebase/firestore';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 
 /**
+ * The Firebase auth handler normally runs on <project>.firebaseapp.com. Browsers
+ * that partition third-party storage cannot share a redirect result from that
+ * origin with the app, so Vercel reverse proxies /__/auth/* from this domain.
+ * The production site and local development both use the proxied handler, which
+ * keeps the OAuth redirect URI and the handler storage on the app's own origin.
+ */
+const AUTH_PROXY_DOMAIN = 'pastejet.vercel.app';
+
+function resolveAuthDomain(configuredDomain) {
+  if (typeof window === 'undefined') return configuredDomain;
+  if (import.meta.env.DEV || window.location.hostname === AUTH_PROXY_DOMAIN) {
+    return AUTH_PROXY_DOMAIN;
+  }
+  return configuredDomain;
+}
+
+/**
  * Firebase web config. These values are public by design (they ship to the
  * browser); access is controlled by Firestore security rules and the
  * authorized-domains list in the Firebase console.
  */
 export const firebaseConfig = {
   apiKey: import.meta.env.REACT_APP_FIREBASE_API_KEY,
-  authDomain: import.meta.env.REACT_APP_FIREBASE_AUTH_DOMAIN,
+  authDomain: resolveAuthDomain(import.meta.env.REACT_APP_FIREBASE_AUTH_DOMAIN),
   projectId: import.meta.env.REACT_APP_FIREBASE_PROJECT_ID,
   storageBucket: import.meta.env.REACT_APP_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: import.meta.env.REACT_APP_FIREBASE_MESSAGING_SENDER_ID,

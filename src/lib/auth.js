@@ -453,8 +453,7 @@ const ERROR_MESSAGES = {
   'auth/cancelled-popup-request': 'Sign-in was interrupted by another request. Please try again.',
   'auth/popup-blocked': 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.',
   'auth/redirect-cancelled-by-user': 'Sign-in was cancelled before it finished. Try again when you are ready.',
-  'auth/redirect-result-missing':
-    'Sign-in could not be completed after the redirect. Try again, or allow third-party cookies for this site.',
+  'auth/redirect-result-missing': 'Sign-in could not be completed after the redirect. Try again.',
   'auth/redirect-operation-pending':
     'A sign-in is already in progress. Wait for it to finish and try again.',
   'auth/operation-not-supported-in-this-environment':
