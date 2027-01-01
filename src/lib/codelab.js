@@ -46,3 +46,19 @@ export function getCodeLabLanguageLabel(value) {
 export function canRunCodeLabLanguage(value) {
   return Boolean(getCodeLabLanguage(value)?.version);
 }
+
+/**
+ * Room documents created by earlier versions of the app use snake_case for a
+ * few fields. These helpers read either shape so old rooms keep working.
+ */
+export function getRoomName(room) {
+  return room?.room_name || room?.name || 'Untitled room';
+}
+
+export function isRoomPrivate(room) {
+  return Boolean(room?.isPrivate ?? room?.is_private);
+}
+
+export function getRoomCreatedAt(room) {
+  return room?.created_date ?? room?.created_at ?? null;
+}
