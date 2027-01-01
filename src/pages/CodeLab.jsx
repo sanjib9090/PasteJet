@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Info, Pencil, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Loader2, Pencil, X } from 'lucide-react';
 import { db } from '../firebase';
 import {
   addDoc,
@@ -160,6 +160,29 @@ function NoticeBanner({ notice, onDismiss }) {
   );
 }
 
+function OpeningRoom({ code, onCancel }) {
+  return (
+    <div className="flex min-h-[55vh] flex-col items-center justify-center py-12 text-center">
+      <div role="status" aria-live="polite" className="flex flex-col items-center">
+        <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-accent/25 bg-accent-soft text-accent">
+          <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+        </span>
+        <h1 className="mt-4 text-[18px] font-semibold tracking-tight text-text">
+          {code ? `Opening room ${code}` : 'Opening room'}
+        </h1>
+        <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-muted">
+          Connecting you to the room and loading its code. The editor opens as soon as it is ready.
+        </p>
+      </div>
+      {onCancel && (
+        <Button variant="ghost" size="sm" className="mt-3" onClick={onCancel}>
+          Cancel
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export default function CodeLab() {
   const { user, isGuest, isFullAccount, isLocalGuest } = useAuth();
   const uid = user?.uid || '';
@@ -192,6 +215,10 @@ export default function CodeLab() {
   const [joinPrefill, setJoinPrefill] = useState(null);
   const [copied, setCopied] = useState('');
   const [notice, setNotice] = useState(null);
+  const [urlResolving, setUrlResolving] = useState(() => {
+    if (!canUseFirestore || !uid) return false;
+    return new URLSearchParams(location.search).has('room');
+  });
 
   const currentRoomRef = useRef(null);
   const participantsRef = useRef([]);
@@ -220,6 +247,7 @@ export default function CodeLab() {
   const copiedTimerRef = useRef(null);
   const leavingRef = useRef(false);
   const urlSearchDoneRef = useRef('');
+  const cancelUrlResolveRef = useRef(null);
   const roomsRequestRef = useRef(0);
   const joinNonceRef = useRef(0);
 
@@ -1410,18 +1438,21 @@ export default function CodeLab() {
 
   // Handle /codelab?room=CODE links: join open rooms as a guest, create missing
   // rooms for any live session (guests included), or prefill the join form when
-  // a password is needed.
+  // a password is needed. While the link resolves, a focused opening state is
+  // shown instead of flashing the lobby.
   useEffect(() => {
     const search = location.search;
     const params = new URLSearchParams(search);
     if (!params.has('room')) {
       urlSearchDoneRef.current = '';
+      setUrlResolving(false);
       return undefined;
     }
     if (urlSearchDoneRef.current === search) return undefined;
 
     if (!canUseFirestore) {
       urlSearchDoneRef.current = search;
+      setUrlResolving(false);
       showNotice(
         'Live rooms are unavailable in an on-device guest session. Sign in and open the room link again to join.',
         'info',
@@ -1433,77 +1464,87 @@ export default function CodeLab() {
 
     let cancelled = false;
     urlSearchDoneRef.current = search;
+    setUrlResolving(true);
     const rawRoom = params.get('room') || '';
     const cleanUrl = () => navigate('/codelab', { replace: true });
+    const cancelResolve = () => {
+      cancelled = true;
+      setUrlResolving(false);
+    };
+    cancelUrlResolveRef.current = cancelResolve;
 
     const run = async () => {
-      if (roomIdRef.current) {
-        cleanUrl();
-        return;
-      }
-
-      const codeValue = normalizeCode(rawRoom);
-      if (!isCompleteCode(codeValue)) {
-        showNotice('That room code is not valid. Room codes have six letters or numbers.', 'error');
-        cleanUrl();
-        return;
-      }
-
-      let snapshot;
       try {
-        snapshot = await getDoc(doc(db, 'rooms', codeValue));
-      } catch (error) {
-        if (cancelled) return;
-        console.warn('Could not look up room from link', error);
-        showNotice(
-          'Could not check that room link right now. Check your connection and try again.',
-          'error',
-        );
-        cleanUrl();
-        return;
-      }
-      if (cancelled || roomIdRef.current) return;
-
-      if (!snapshot.exists()) {
-        try {
-          await createRoom({
-            name: `Room ${codeValue}`,
-            language: DEFAULT_CODELAB_LANGUAGE,
-            isPrivate: false,
-            password: '',
-            roomId: codeValue,
-          });
-        } catch (error) {
-          if (cancelled) return;
-          showNotice(error?.message || 'Could not create that room right now. Try again.', 'error');
-          cleanUrl();
-        }
-        return;
-      }
-
-      const room = { ...(snapshot.data() || {}), room_id: codeValue };
-      if (room.is_active === false) {
-        showNotice(`Room ${codeValue} has ended.`, 'info');
-        cleanUrl();
-        return;
-      }
-      if (isRoomBanned(room, uid)) {
-        showNotice('You were removed from that room by the host.', 'info');
-        cleanUrl();
-        return;
-      }
-
-      try {
-        await joinRoom(room, '');
-      } catch (error) {
-        if (cancelled) return;
-        if (error?.code === 'room/password-required') {
-          prefillsJoinForm(codeValue, 'This room needs a password. Enter it below to join.');
+        if (roomIdRef.current) {
           cleanUrl();
           return;
         }
-        showNotice(error?.message || 'Could not join that room. Try again.', 'error');
-        cleanUrl();
+
+        const codeValue = normalizeCode(rawRoom);
+        if (!isCompleteCode(codeValue)) {
+          showNotice('That room code is not valid. Room codes have six letters or numbers.', 'error');
+          cleanUrl();
+          return;
+        }
+
+        let snapshot;
+        try {
+          snapshot = await getDoc(doc(db, 'rooms', codeValue));
+        } catch (error) {
+          if (cancelled) return;
+          console.warn('Could not look up room from link', error);
+          showNotice(
+            'Could not check that room link right now. Check your connection and try again.',
+            'error',
+          );
+          cleanUrl();
+          return;
+        }
+        if (cancelled || roomIdRef.current) return;
+
+        if (!snapshot.exists()) {
+          try {
+            await createRoom({
+              name: `Room ${codeValue}`,
+              language: DEFAULT_CODELAB_LANGUAGE,
+              isPrivate: false,
+              password: '',
+              roomId: codeValue,
+            });
+          } catch (error) {
+            if (cancelled) return;
+            showNotice(error?.message || 'Could not create that room right now. Try again.', 'error');
+            cleanUrl();
+          }
+          return;
+        }
+
+        const room = { ...(snapshot.data() || {}), room_id: codeValue };
+        if (room.is_active === false) {
+          showNotice(`Room ${codeValue} has ended.`, 'info');
+          cleanUrl();
+          return;
+        }
+        if (isRoomBanned(room, uid)) {
+          showNotice('You were removed from that room by the host.', 'info');
+          cleanUrl();
+          return;
+        }
+
+        try {
+          await joinRoom(room, '');
+        } catch (error) {
+          if (cancelled) return;
+          if (error?.code === 'room/password-required') {
+            prefillsJoinForm(codeValue, 'This room needs a password. Enter it below to join.');
+            cleanUrl();
+            return;
+          }
+          showNotice(error?.message || 'Could not join that room. Try again.', 'error');
+          cleanUrl();
+        }
+      } finally {
+        if (!cancelled) setUrlResolving(false);
       }
     };
 
@@ -1511,6 +1552,7 @@ export default function CodeLab() {
 
     return () => {
       cancelled = true;
+      if (cancelUrlResolveRef.current === cancelResolve) cancelUrlResolveRef.current = null;
       if (urlSearchDoneRef.current === search) urlSearchDoneRef.current = '';
     };
   }, [
@@ -1770,6 +1812,9 @@ export default function CodeLab() {
 
   const canRun = canRunCodeLabLanguage(currentRoom?.language);
   const nameInitial = (displayName || 'G').trim().charAt(0).toUpperCase();
+  const pendingRoomCode = urlResolving
+    ? normalizeCode(new URLSearchParams(location.search).get('room') || '')
+    : '';
 
   return (
     <div
@@ -1895,6 +1940,15 @@ export default function CodeLab() {
             />
           )}
         </>
+      ) : urlResolving ? (
+        <OpeningRoom
+          code={isCompleteCode(pendingRoomCode) ? pendingRoomCode : ''}
+          onCancel={() => {
+            cancelUrlResolveRef.current?.();
+            setUrlResolving(false);
+            navigate('/codelab', { replace: true });
+          }}
+        />
       ) : (
         <>
           <header className="max-w-2xl">
