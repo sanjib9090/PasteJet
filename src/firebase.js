@@ -35,6 +35,16 @@ export const firebaseConfig = {
   measurementId: import.meta.env.REACT_APP_FIREBASE_MEASUREMENT_ID,
 };
 
+/**
+ * True when the Firebase auth handler runs on the same origin as the page.
+ * That is the production setup, where the auth iframe and handler share
+ * storage with the app and a full-page redirect is the most reliable flow.
+ */
+export const sameOriginAuthHandler =
+  typeof window !== 'undefined' &&
+  window.location.protocol === 'https:' &&
+  firebaseConfig.authDomain === window.location.host;
+
 export const REQUIRED_ENV_VARS = [
   'REACT_APP_FIREBASE_API_KEY',
   'REACT_APP_FIREBASE_AUTH_DOMAIN',

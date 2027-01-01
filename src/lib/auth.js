@@ -11,7 +11,7 @@ import {
   signInWithRedirect,
   signOut,
 } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, sameOriginAuthHandler } from '../firebase';
 
 const LOCAL_GUEST_KEY = 'pastejet.guest.v1';
 
@@ -283,6 +283,23 @@ async function startGuestLinkRedirect(authInstance, user, provider) {
 }
 
 /**
+ * Production uses the auth handler on the app origin, so a full-page redirect
+ * is enough to complete sign-in on every device without a popup window.
+ */
+async function startSameOriginRedirect(authInstance, current, provider) {
+  if (current?.isAnonymous) {
+    try {
+      await startGuestLinkRedirect(authInstance, current, provider);
+      return { user: null, redirecting: true, upgraded: false };
+    } catch (error) {
+      if (error?.code !== 'auth/provider-already-linked') throw error;
+    }
+  }
+  await startSignInWithRedirect(authInstance, provider);
+  return { user: null, redirecting: true, upgraded: false };
+}
+
+/**
  * Links a guest to a provider account in a popup. Returns null when the link
  * cannot be used for this guest, which tells the caller to run a normal
  * sign-in instead.
@@ -333,19 +350,24 @@ async function signInWithPopupOrRedirect(authInstance, provider) {
 
 /**
  * Signs in with Google or GitHub.
- * - A popup is opened immediately on click so browsers do not block it while
- *   Firebase loads its sign-in helpers.
+ * - When the auth handler runs on the app origin (production), every device
+ *   uses a full-page redirect, so popups and in-app browsers cannot interrupt
+ *   sign-in.
+ * - On cross-origin development and preview hosts, a popup opens immediately
+ *   on click, with a redirect fallback when popups are blocked or unsupported.
  * - When the current user is a Firebase guest, the account is linked to the
  *   guest instead of replacing it, so pastes created as a guest stay owned.
  * - If the provider account already belongs to a PasteJet user, the credential
  *   from the failed link signs into that account without a second prompt.
- * - If the popup is blocked or unsupported, the flow falls back to a full-page
- *   redirect so sign-in still completes.
  */
 export async function signInWithProvider(providerId) {
   if (!auth) throw makeAuthError('auth/not-configured', 'Firebase is not configured.');
   const provider = createProvider(providerId);
   const current = auth.currentUser;
+
+  if (sameOriginAuthHandler) {
+    return startSameOriginRedirect(auth, current, provider);
+  }
 
   if (current?.isAnonymous) {
     const linked = await linkGuestWithPopup(current, provider);
@@ -363,7 +385,15 @@ async function finishRedirectSignIn(authInstance) {
     try {
       result = await getRedirectResult(authInstance);
     } catch (error) {
-      if (!LINK_RECOVERY_CODES.has(error?.code)) throw error;
+      const code = error?.code;
+      if (rememberedProviderId && (code === 'auth/provider-already-linked' || LINK_FALLTHROUGH_CODES.has(code))) {
+        // The guest session cannot be linked anymore. Sign in normally with
+        // the same provider instead of leaving the person stuck on an error.
+        restartingRedirect = true;
+        await startSignInWithRedirect(authInstance, createProvider(rememberedProviderId));
+        return null;
+      }
+      if (!LINK_RECOVERY_CODES.has(code)) throw error;
       const credential = credentialFromLinkError(error, rememberedProviderId);
       if (credential) {
         // A redirect link failed because the account already exists. Finish the
@@ -469,6 +499,10 @@ const ERROR_MESSAGES = {
   'auth/credential-already-in-use':
     'That account is already linked to another PasteJet user. Try signing in with it directly.',
   'auth/email-already-in-use': 'That email is already linked to another PasteJet user. Try signing in with it directly.',
+  'auth/provider-already-linked': 'This sign-in method is already connected to your account.',
+  'auth/user-token-expired': 'Your guest session expired before sign-in finished. Please try again.',
+  'auth/invalid-user-token': 'Your guest session could not be verified. Please try again.',
+  'auth/user-mismatch': 'Your guest session changed before sign-in finished. Please try again.',
   'auth/network-request-failed': 'Network error. Check your connection and try again.',
   'auth/too-many-requests': 'Too many attempts. Wait a few minutes and try again.',
   'auth/user-disabled': 'This account has been disabled.',
@@ -499,5 +533,6 @@ export function getAuthErrorMessage(error, fallback = 'Something went wrong whil
   if (ERROR_MESSAGES[error.code]) return ERROR_MESSAGES[error.code];
   if (looksLikeScriptLoadFailure(error)) return SCRIPT_LOAD_MESSAGE;
   const raw = typeof error.message === 'string' ? error.message.replace(/^Firebase:\s*/, '').replace(/\(auth\/.*\)\.?/, '').trim() : '';
-  return raw || fallback;
+  if (!raw || /^error\.?$/i.test(raw)) return fallback;
+  return raw;
 }
