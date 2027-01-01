@@ -750,7 +750,7 @@ export default function Dashboard() {
                 <h2 className="mt-3 text-sm font-semibold text-text">Keep your work with you</h2>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
                   You are using PasteJet without an account. Your pastes are saved in this browser. Sign in to
-                  keep them across devices and open private CodeLab rooms. Anything you made here stays yours.
+                  keep them across devices and host your own CodeLab rooms. Anything you made here stays yours.
                 </p>
                 <Button size="sm" className="mt-4" onClick={goToLogin}>
                   <LogIn className="h-3.5 w-3.5" aria-hidden="true" />

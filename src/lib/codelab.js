@@ -34,6 +34,9 @@ export const CODELAB_LANGUAGES = [
 
 export const DEFAULT_CODELAB_LANGUAGE = 'javascript';
 
+const GUEST_NAME_PREFIX = 'pastejet.codelab.name.v1.';
+const MAX_DISPLAY_NAME = 24;
+
 export function getCodeLabLanguage(value) {
   return CODELAB_LANGUAGES.find((language) => language.value === value) ?? null;
 }
@@ -52,7 +55,7 @@ export function canRunCodeLabLanguage(value) {
  * few fields. These helpers read either shape so old rooms keep working.
  */
 export function getRoomName(room) {
-  return room?.room_name || room?.name || 'Untitled room';
+  return room?.room_name || room?.room || room?.name || 'Untitled room';
 }
 
 export function isRoomPrivate(room) {
@@ -61,4 +64,91 @@ export function isRoomPrivate(room) {
 
 export function getRoomCreatedAt(room) {
   return room?.created_date ?? room?.created_at ?? null;
+}
+
+export function getRoomOwnerUid(room) {
+  return room?.owner_uid || room?.ownerUid || '';
+}
+
+export function getRoomOwnerName(room) {
+  return room?.owner_name || room?.host_name || 'Host';
+}
+
+/**
+ * Only a signed-in full account can host and moderate a room. New rooms carry
+ * `owner_uid`; older rooms are matched by the email stored in `created_by`.
+ */
+export function isRoomOwner(room, user) {
+  if (!room || !user) return false;
+  if (user.isAnonymous || user.isLocalGuest) return false;
+  const ownerUid = getRoomOwnerUid(room);
+  if (ownerUid && ownerUid === user.uid) return true;
+  const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : '';
+  const createdBy = typeof room.created_by === 'string' ? room.created_by.trim().toLowerCase() : '';
+  return Boolean(email && createdBy && email === createdBy);
+}
+
+/** True when the room document lists this uid as removed by the host. */
+export function isRoomBanned(room, uid) {
+  if (!room || !uid) return false;
+  return Array.isArray(room.banned_uids) && room.banned_uids.includes(uid);
+}
+
+/** Normalised list of removed people, newest first. */
+export function getBannedUsers(room) {
+  const list = Array.isArray(room?.banned_users) ? room.banned_users : [];
+  return list
+    .filter((entry) => entry && typeof entry.uid === 'string' && entry.uid)
+    .map((entry) => ({
+      uid: entry.uid,
+      displayName: entry.displayName || 'Guest',
+      email: entry.email || '',
+      bannedAt: Number(entry.bannedAt) || 0,
+    }))
+    .sort((a, b) => b.bannedAt - a.bannedAt);
+}
+
+/** Short, friendly guest name derived from the session uid. */
+export function getDefaultGuestName(uid) {
+  const compact = String(uid || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+  const suffix = compact.slice(-4).padStart(4, '0');
+  return `Guest ${suffix}`;
+}
+
+/** Reads a guest's locally chosen display name, if one was saved. */
+export function readGuestName(uid) {
+  if (!uid) return '';
+  try {
+    const value = localStorage.getItem(`${GUEST_NAME_PREFIX}${uid}`);
+    return sanitizeDisplayName(value);
+  } catch {
+    return '';
+  }
+}
+
+export function writeGuestName(uid, name) {
+  if (!uid) return;
+  try {
+    localStorage.setItem(`${GUEST_NAME_PREFIX}${uid}`, sanitizeDisplayName(name));
+  } catch {
+    /* storage can be unavailable in private mode */
+  }
+}
+
+/** Trims control characters and caps a display name at 24 characters. */
+export function sanitizeDisplayName(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_DISPLAY_NAME);
+}
+
+/** Validates a guest name, returning the clean value or throwing. */
+export function cleanGuestName(value) {
+  const clean = sanitizeDisplayName(value);
+  if (clean.length < 2) throw new Error('Use at least 2 characters for your name.');
+  return clean;
 }

@@ -18,6 +18,7 @@ import { getCodeLabLanguageLabel, getRoomName, isRoomPrivate } from '../../lib/c
 export default function Header({
   room,
   isOwner,
+  isGuest = false,
   copied,
   onCopyCode,
   onCopyLink,
@@ -25,7 +26,8 @@ export default function Header({
   showChat,
   onToggleChat,
   onOpenHistory,
-  onOpenMembers,
+  onOpenPeople,
+  peopleCount = 0,
   onOpenSettings,
 }) {
   const codeCopied = copied === `code:${room.room_id}`;
@@ -47,7 +49,8 @@ export default function Header({
                   Private
                 </Badge>
               )}
-              {isOwner && <Badge variant="outline">Owner</Badge>}
+              {isOwner && <Badge variant="outline">Host</Badge>}
+              {isGuest && <Badge variant="outline">Guest</Badge>}
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px] text-muted">
@@ -88,9 +91,9 @@ export default function Header({
               <History className="h-3.5 w-3.5" aria-hidden="true" />
               History
             </Button>
-            <Button variant="secondary" size="sm" onClick={onOpenMembers}>
+            <Button variant="secondary" size="sm" onClick={onOpenPeople}>
               <Users className="h-3.5 w-3.5" aria-hidden="true" />
-              Members
+              People{peopleCount > 0 ? ` (${peopleCount})` : ''}
             </Button>
             {isOwner && (
               <Button variant="secondary" size="sm" onClick={onOpenSettings}>

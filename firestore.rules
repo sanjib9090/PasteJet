@@ -7,37 +7,74 @@ service cloud.firestore {
     // Helpers
     // ---------------------------------------------------------------------
 
-    function authEmail() {
-      return request.auth != null ? request.auth.token.get('email', '') : '';
+    function isSignedIn() {
+      return request.auth != null;
     }
 
-    // CodeLab rooms and their subcollections are keyed by the signed-in
-    // account's email address. Anonymous guest sessions are not email users.
-    function isEmailUser() {
-      return request.auth != null
+    function authEmail() {
+      return isSignedIn() ? request.auth.token.get('email', '') : '';
+    }
+
+    // Full accounts (Google or GitHub) carry an email address. Guests using
+    // anonymous auth, and the on-device fallback guest, do not.
+    function hasEmail() {
+      return isSignedIn()
         && authEmail() is string
         && authEmail().size() > 0;
     }
 
-    function roomDoc(roomId) {
-      return get(/databases/$(database)/documents/rooms/$(roomId));
+    function isAnonymous() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
 
-    function roomField(roomId, field, fallback) {
-      return roomDoc(roomId).data.get(field, fallback);
+    function roomData(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId)).data;
     }
 
+    // Hosts are signed-in accounts. New rooms store owner_uid; legacy rooms
+    // only store the email address in created_by.
     function isRoomOwner(roomId) {
-      return isEmailUser() && roomField(roomId, 'created_by', '') == authEmail();
+      let room = roomData(roomId);
+      return isSignedIn()
+        && (
+          room.get('owner_uid', '') == request.auth.uid
+          || (hasEmail() && room.get('created_by', '') == authEmail())
+        );
     }
 
-    function isRoomMember(roomId) {
-      return isEmailUser()
-        && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.token.email));
+    // True when the room exists, is still active and has not banned this uid.
+    // A missing room makes the get() fail, which denies access as intended.
+    function canEnterRoom(roomId) {
+      let room = roomData(roomId);
+      return isSignedIn()
+        && room.get('is_active', false) == true
+        && !(request.auth.uid in room.get('banned_uids', []));
     }
 
+    // Owners and joined participants can read room content and collaborate.
     function canAccessRoom(roomId) {
-      return isRoomOwner(roomId) || isRoomMember(roomId);
+      return isRoomOwner(roomId)
+        || (isSignedIn()
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/participants/$(request.auth.uid)));
+    }
+
+    // Active participants can edit, chat, talk and run code. Owners stay in
+    // control even if they have not created their participant entry yet.
+    function canParticipate(roomId) {
+      let room = roomData(roomId);
+      return isSignedIn()
+        && room.get('is_active', false) == true
+        && !(request.auth.uid in room.get('banned_uids', []))
+        && (
+          room.get('owner_uid', '') == request.auth.uid
+          || (hasEmail() && room.get('created_by', '') == authEmail())
+          || exists(/databases/$(database)/documents/rooms/$(roomId)/participants/$(request.auth.uid))
+        );
+    }
+
+    function cleanDisplayName(value) {
+      return value is string && value.size() > 0 && value.size() <= 60;
     }
 
     // ---------------------------------------------------------------------
@@ -102,108 +139,141 @@ service cloud.firestore {
     // ---------------------------------------------------------------------
 
     match /rooms/{roomId} {
-      allow read: if isEmailUser();
+      // Any live session (including an anonymous guest) can look up a room by
+      // its code or browse public rooms. Editing, chatting and audio still
+      // require a participant entry created when the room is joined.
+      allow read: if isSignedIn();
 
-      allow create: if isEmailUser()
+      // Only a signed-in account with an email address can create and host a
+      // room. Guests can join, edit, chat and talk, but do not own rooms.
+      allow create: if hasEmail()
         && request.resource.data.get('created_by', '') == authEmail()
+        && request.resource.data.get('owner_uid', '') == request.auth.uid
         && request.resource.data.get('room_id', '') == roomId
         && request.resource.data.get('is_active', false) == true
         && request.resource.data.get('room_name', '') is string
         && request.resource.data.get('language', '') is string
         && request.resource.data.get('content', '') is string;
 
-      // The owner manages room settings, status and audio moderation. Members
-      // can only update the shared code content of an active room. Ownership
-      // cannot be reassigned through an update.
-      allow update: if isEmailUser()
+      // Hosts manage settings, moderation lists, version snapshots and room
+      // status. Active participants can only update the shared code content.
+      // Ownership and the host uid are immutable. Ended rooms stay closed.
+      allow update: if isSignedIn()
+        && resource.data.get('is_active', false) == true
         && request.resource.data.get('created_by', '') == resource.data.get('created_by', '')
+        && request.resource.data.get('owner_uid', '') == resource.data.get('owner_uid', '')
         && (
           isRoomOwner(roomId)
           || (
-            isRoomMember(roomId)
-            && roomField(roomId, 'is_active', false) == true
+            canParticipate(roomId)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content'])
           )
         );
 
       allow delete: if isRoomOwner(roomId);
 
+      // Room membership. Keyed by Firebase uid so guests and signed-in
+      // accounts share one moderation model.
+      match /participants/{participantId} {
+        // People can always read their own membership document (to check
+        // whether they have already joined) and participants can see the list.
+        allow read: if isSignedIn()
+          && (participantId == request.auth.uid || canAccessRoom(roomId));
+
+        allow create: if isSignedIn()
+          && participantId == request.auth.uid
+          && canEnterRoom(roomId)
+          && request.resource.data.get('uid', '') == request.auth.uid
+          && cleanDisplayName(request.resource.data.get('displayName', ''))
+          && request.resource.data.get('email', '') == authEmail()
+          && request.resource.data.get('isGuest', false) == isAnonymous()
+          && (
+            (request.resource.data.get('role', '') == 'owner' && isRoomOwner(roomId))
+            || (request.resource.data.get('role', '') == 'participant' && !isRoomOwner(roomId))
+          );
+
+        // A participant can change their own display name. Role and guest
+        // status cannot be edited after joining.
+        allow update: if isSignedIn()
+          && participantId == request.auth.uid
+          && canParticipate(roomId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName'])
+          && cleanDisplayName(request.resource.data.get('displayName', ''));
+
+        // People can leave on their own. The host can remove anyone else.
+        allow delete: if isSignedIn()
+          && (
+            participantId == request.auth.uid
+            || (isRoomOwner(roomId) && participantId != request.auth.uid)
+          );
+      }
+
       match /messages/{messageId} {
         allow read: if canAccessRoom(roomId);
 
-        allow create: if canAccessRoom(roomId)
-          && request.resource.data.get('sender', '') == authEmail()
+        allow create: if canParticipate(roomId)
+          && request.resource.data.get('sender', '') == request.auth.uid
+          && cleanDisplayName(request.resource.data.get('displayName', ''))
           && request.resource.data.get('content', '') is string
           && request.resource.data.get('content', '').size() > 0
-          && request.resource.data.get('content', '').size() <= 4000;
+          && request.resource.data.get('content', '').size() <= 2000;
 
         allow update, delete: if false;
       }
 
+      // Legacy email-keyed membership documents from earlier releases. New
+      // joins use /participants; these rules keep existing legacy members
+      // listed as members of their full accounts.
       match /members/{memberId} {
-        // Members can read the roster of their rooms. The roster query in the
-        // lobby also checks the caller's own membership document.
-        allow read: if isEmailUser();
+        allow read: if hasEmail()
+          && (memberId == authEmail() || isRoomOwner(roomId));
 
-        // The owner can add any member. A signed-in user can add themselves
-        // to an active room as a regular member (joining with a room code).
-        allow create: if isEmailUser() && (
-          isRoomOwner(roomId)
-          || (
-            memberId == authEmail()
-            && request.resource.data.get('email', '') == authEmail()
-            && request.resource.data.get('role', '') == 'member'
-            && roomField(roomId, 'is_active', false) == true
-          )
-        );
+        allow create, update: if hasEmail() && isRoomOwner(roomId);
 
-        allow update: if isEmailUser() && (
-          isRoomOwner(roomId)
-          || (
-            memberId == authEmail()
-            && resource.data.get('role', 'member') == 'member'
-            && request.resource.data.get('role', '') == 'member'
-            && request.resource.data.get('email', '') == authEmail()
-            && roomField(roomId, 'is_active', false) == true
-          )
-        );
-
-        // The owner can remove members. Members can leave on their own, but
-        // cannot delete an owner membership document.
-        allow delete: if isEmailUser() && (
-          isRoomOwner(roomId)
-          || (
-            memberId == authEmail()
-            && resource.data.get('role', 'member') == 'member'
-          )
-        );
+        allow delete: if hasEmail()
+          && (
+            isRoomOwner(roomId)
+            || (
+              memberId == authEmail()
+              && resource.data.get('role', 'member') == 'member'
+              && canEnterRoom(roomId)
+            )
+          );
       }
 
       match /presence/{presenceId} {
         allow read: if canAccessRoom(roomId);
 
-        allow write: if canAccessRoom(roomId) && presenceId == authEmail();
+        allow create, update: if canParticipate(roomId) && presenceId == request.auth.uid;
+
+        // Leaving removes the participant entry first, so allow people to
+        // clear their own presence and let the host clean up removed people.
+        allow delete: if isSignedIn()
+          && (presenceId == request.auth.uid || isRoomOwner(roomId));
       }
 
       match /cursors/{cursorId} {
         allow read: if canAccessRoom(roomId);
 
-        allow create, update: if canAccessRoom(roomId) && cursorId == authEmail();
+        allow create, update: if canParticipate(roomId) && cursorId == request.auth.uid;
 
-        // Leaving a room removes the member document before the cursor, so a
-        // user can always delete their own cursor document.
-        allow delete: if isEmailUser() && cursorId == authEmail();
+        allow delete: if isSignedIn()
+          && (cursorId == request.auth.uid || isRoomOwner(roomId));
       }
 
       match /signaling/{signalId} {
         allow read: if canAccessRoom(roomId);
 
-        allow create: if canAccessRoom(roomId)
-          && request.resource.data.get('from', '') == authEmail()
+        allow create: if canParticipate(roomId)
+          && request.resource.data.get('from', '') == request.auth.uid
+          && request.resource.data.get('to', '') is string
+          && request.resource.data.get('to', '').size() > 0
+          && request.resource.data.get('to', '') != request.auth.uid
           && request.resource.data.get('type', '') in ['offer', 'answer', 'candidate'];
 
         // Receiving peers delete signaling documents once they are handled.
-        allow delete: if canAccessRoom(roomId);
+        // The host can also clear signaling while removing someone.
+        allow delete: if isSignedIn() && canAccessRoom(roomId);
 
         allow update: if false;
       }
@@ -211,17 +281,21 @@ service cloud.firestore {
       match /execution_results/{executionId} {
         allow read: if canAccessRoom(roomId);
 
-        allow create: if canAccessRoom(roomId)
-          && request.resource.data.get('executed_by', '') == authEmail();
+        allow create: if canParticipate(roomId)
+          && request.resource.data.get('executed_by', '') == request.auth.uid
+          && request.resource.data.get('output', '') is string;
 
         allow update, delete: if false;
       }
 
       match /version_history/{versionId} {
+        // Everyone in the room can review snapshots. Only the host saves them.
         allow read: if canAccessRoom(roomId);
 
-        allow create: if isRoomOwner(roomId)
-          && request.resource.data.get('saved_by', '') == authEmail()
+        allow create: if canParticipate(roomId)
+          && isRoomOwner(roomId)
+          && request.resource.data.get('saved_by', '') == request.auth.uid
+          && cleanDisplayName(request.resource.data.get('saved_by_name', ''))
           && request.resource.data.get('content', '') is string;
 
         allow update, delete: if false;

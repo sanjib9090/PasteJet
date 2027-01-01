@@ -72,7 +72,8 @@ export default function VersionHistoryModal({
       <div className="space-y-4">
         {!isOwner && (
           <p className="rounded-lg border border-border bg-surface-2/60 px-3 py-2 text-[12px] leading-relaxed text-muted">
-            Only the room owner can save or restore versions.
+            Only the room host can save or restore versions. You can review every saved snapshot
+            here.
           </p>
         )}
 
@@ -90,14 +91,16 @@ export default function VersionHistoryModal({
           <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center">
             <History className="mx-auto h-5 w-5 text-subtle" aria-hidden="true" />
             <p className="mt-2 text-[13px] font-medium text-text">No saved versions yet</p>
-            <p className="mt-1 text-[12px] text-muted">
-              The owner can save a snapshot at any time. One is also saved automatically every five minutes while editing.
+            <p className="mt-1 text-[12px] leading-relaxed text-muted">
+              The host can save a snapshot at any time. One is also saved automatically every five
+              minutes while the code is not empty.
             </p>
           </div>
         ) : (
           <ul className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
             {versions.map((version) => {
               const restoring = restoringId === version.id;
+              const savedBy = version.saved_by_name || version.saved_by || 'the host';
               return (
                 <li
                   key={version.id}
@@ -108,7 +111,10 @@ export default function VersionHistoryModal({
                       {formatDateTime(version.timestamp) || 'Saved version'}
                     </p>
                     <p className="truncate text-[12px] text-muted">
-                      Saved by {version.saved_by || 'a member'}
+                      Saved by {savedBy}
+                      {version.saved_by && version.saved_by_name && version.saved_by.includes('@')
+                        ? ` (${version.saved_by})`
+                        : ''}
                     </p>
                   </div>
                   {isOwner && (

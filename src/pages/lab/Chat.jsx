@@ -16,7 +16,7 @@ function formatMessageTime(value) {
   }
 }
 
-export default function Chat({ messages, currentEmail, onSend }) {
+export default function Chat({ messages, currentUid, onSend }) {
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -62,7 +62,7 @@ export default function Chat({ messages, currentEmail, onSend }) {
             </p>
           ) : (
             messages.map((item) => {
-              const own = item.sender === currentEmail;
+              const own = item.sender === currentUid;
               return (
                 <div
                   key={item.id}
@@ -70,7 +70,7 @@ export default function Chat({ messages, currentEmail, onSend }) {
                 >
                   {!own && (
                     <span className="px-1 text-[11px] text-muted">
-                      {item.displayName || item.sender}
+                      {item.displayName || 'Guest'}
                     </span>
                   )}
                   <div

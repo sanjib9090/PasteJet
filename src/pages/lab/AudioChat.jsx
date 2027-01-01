@@ -85,6 +85,9 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
   const mutedUsersRef = useRef([]);
   const volumesRef = useRef({});
   const activeSessionRef = useRef(0);
+  const displayNameRef = useRef(displayName);
+
+  displayNameRef.current = displayName;
 
   const teardownAudio = useCallback(
     ({ updatePresence = true } = {}) => {
@@ -346,7 +349,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
           lastActive: Date.now(),
           userId,
           audioActive: true,
-          displayName: displayName || userId,
+          displayName: displayNameRef.current || userId,
         },
         { merge: true },
       );
@@ -377,7 +380,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
     } catch (err) {
       console.warn('Could not read room presence', err);
     }
-  }, [roomId, userId, displayName, initiateCall]);
+  }, [roomId, userId, initiateCall]);
 
   useEffect(() => {
     if (!roomId || !userId) return undefined;
@@ -425,7 +428,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
         lastActive: Date.now(),
         userId,
         audioActive: isAudioActiveRef.current,
-        displayName: displayName || userId,
+        displayName: displayNameRef.current || userId,
       },
       { merge: true },
     ).catch((err) => console.warn('Could not announce presence', err));
@@ -433,7 +436,7 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
     const presenceInterval = setInterval(() => {
       setDoc(
         presenceRef,
-        { lastActive: Date.now(), displayName: displayName || userId },
+        { lastActive: Date.now(), displayName: displayNameRef.current || userId },
         { merge: true },
       ).catch((err) => console.warn('Presence heartbeat failed', err));
     }, 30000);
@@ -571,13 +574,9 @@ export default function AudioChat({ roomId, userId, displayName, isAdmin }) {
       unsubscribePresence();
       unsubscribeSignaling();
       teardownAudio({ updatePresence: false });
-      setDoc(
-        presenceRef,
-        { audioActive: false, lastActive: Date.now() },
-        { merge: true },
-      ).catch(() => {});
+      deleteDoc(presenceRef).catch(() => {});
     };
-  }, [roomId, userId, displayName, setupPeerConnection, flushQueuedCandidates, initiateCall, startAudio, teardownAudio]);
+  }, [roomId, userId, setupPeerConnection, flushQueuedCandidates, initiateCall, startAudio, teardownAudio]);
 
   useEffect(() => {
     if (!isAudioActive) return undefined;

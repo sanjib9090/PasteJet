@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { AlertCircle, Loader2, Plus } from 'lucide-react';
+import { AlertCircle, Loader2, LogIn, Plus } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
@@ -7,7 +7,7 @@ import { Button } from '../../components/ui/button';
 import { Select } from '../../components/ui/select';
 import { CODELAB_LANGUAGES, DEFAULT_CODELAB_LANGUAGE } from '../../lib/codelab';
 
-export default function CreateRoomForm({ onCreate }) {
+export default function CreateRoomForm({ onCreate, canCreate = true, onSignIn }) {
   const nameId = useId();
   const languageId = useId();
   const privateId = useId();
@@ -22,7 +22,7 @@ export default function CreateRoomForm({ onCreate }) {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || !canCreate) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError('Give the room a name.');
@@ -36,7 +36,7 @@ export default function CreateRoomForm({ onCreate }) {
         name: trimmedName,
         language,
         isPrivate,
-        password: isPrivate ? password : '',
+        password,
       });
     } catch (createError) {
       setError(createError?.message || 'Could not create the room. Try again.');
@@ -44,6 +44,30 @@ export default function CreateRoomForm({ onCreate }) {
       setSubmitting(false);
     }
   };
+
+  if (!canCreate) {
+    return (
+      <Card>
+        <CardHeader className="p-5 pb-4 sm:p-6 sm:pb-4">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
+            Host a room
+          </CardTitle>
+          <p className="text-[13px] text-muted">Sign in to open a room of your own and moderate it.</p>
+        </CardHeader>
+        <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
+          <p className="text-[13px] leading-relaxed text-muted">
+            Guests can join any room with a code, edit code, chat and talk. Hosting adds a room
+            code of your choice, mute and remove tools, room settings and saved versions.
+          </p>
+          <Button type="button" className="mt-4 w-full" onClick={onSignIn}>
+            <LogIn className="h-4 w-4" aria-hidden="true" />
+            Sign in to host
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card>
@@ -100,28 +124,26 @@ export default function CreateRoomForm({ onCreate }) {
               <span>
                 <span className="block text-[13px] font-medium text-text">Private room</span>
                 <span className="block text-[12px] leading-relaxed text-muted">
-                  Keep it off the room list. People join with the code, a password, or an invite from you.
+                  Keep it out of the Open rooms list. Anyone with the code or link can still join.
                 </span>
               </span>
             </label>
 
-            {isPrivate && (
-              <div className="space-y-1.5 pl-6">
-                <Label htmlFor={passwordId}>Room password (optional)</Label>
-                <Input
-                  id={passwordId}
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="Leave blank for invite only"
-                  autoComplete="new-password"
-                  maxLength={128}
-                />
-                <p className="text-[12px] leading-relaxed text-muted">
-                  Leave blank to let only people you add as members in.
-                </p>
-              </div>
-            )}
+            <div className="space-y-1.5">
+              <Label htmlFor={passwordId}>Room password (optional)</Label>
+              <Input
+                id={passwordId}
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Leave blank for no password"
+                autoComplete="new-password"
+                maxLength={128}
+              />
+              <p className="text-[12px] leading-relaxed text-muted">
+                When set, people need it the first time they join with the room code.
+              </p>
+            </div>
           </div>
 
           {error && (

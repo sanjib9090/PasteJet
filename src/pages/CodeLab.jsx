@@ -4,6 +4,8 @@ import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { db } from '../firebase';
 import {
   addDoc,
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -22,17 +24,27 @@ import { generateCode, isCompleteCode, normalizeCode } from '../lib/codes';
 import {
   DEFAULT_CODELAB_LANGUAGE,
   canRunCodeLabLanguage,
+  cleanGuestName,
+  getBannedUsers,
   getCodeLabLanguage,
+  getDefaultGuestName,
   getRoomCreatedAt,
+  isRoomBanned,
+  isRoomOwner,
   isRoomPrivate,
+  readGuestName,
+  sanitizeDisplayName,
+  writeGuestName,
 } from '../lib/codelab';
 import { toDate } from '../lib/dates';
+import { getUserDisplayName } from '../lib/user';
 import { cn } from '../lib/utils';
+import { Modal } from '../components/ui/modal';
 import Header from './lab/Header';
 import CodeEditor from './lab/CodeEditor';
 import Chat from './lab/Chat';
 import AudioChat from './lab/AudioChat';
-import ManageMembersModal from './lab/ManageMembersModal';
+import PeopleList from './lab/PeopleList';
 import RoomSettingsModal from './lab/RoomSettingsModal';
 import VersionHistoryModal from './lab/VersionhistoryModal';
 import CreateRoomForm from './lab/CreateRoomForm';
@@ -46,7 +58,7 @@ const CURSOR_STALE_MS = 5 * 60 * 1000;
 const EXECUTION_TIMEOUT_MS = 20_000;
 const AUTO_VERSION_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_CODE_BYTES = 900_000;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OPEN_ROOMS_LIMIT = 12;
 const CODE_RUNNER_URL =
   import.meta.env.VITE_CODE_RUNNER_URL || 'https://pastejetbackend.onrender.com/execute';
 
@@ -61,6 +73,12 @@ const NOTICE_CLASSES = {
 function byteLength(value) {
   if (TEXT_ENCODER) return TEXT_ENCODER.encode(value).length;
   return new Blob([value]).size;
+}
+
+function codedError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
 }
 
 function friendlyRoomError(error, fallback) {
@@ -102,10 +120,11 @@ function sortRoomsNewestFirst(roomList) {
   });
 }
 
-async function writeVersionSnapshot(roomId, content, savedBy) {
+async function writeVersionSnapshot(roomId, content, savedBy, savedByName) {
   await addDoc(collection(db, 'rooms', roomId, 'version_history'), {
     content,
     saved_by: savedBy,
+    saved_by_name: savedByName,
     timestamp: Date.now(),
   });
 }
@@ -138,13 +157,15 @@ function NoticeBanner({ notice, onDismiss }) {
 }
 
 export default function CodeLab() {
-  const { user } = useAuth();
-  const userId = user?.email || '';
-  const displayName = user?.displayName || user?.email || '';
+  const { user, isGuest, isFullAccount, isLocalGuest } = useAuth();
+  const uid = user?.uid || '';
+  const canUseFirestore = Boolean(user) && !isLocalGuest;
   const navigate = useNavigate();
   const location = useLocation();
 
-  const [rooms, setRooms] = useState([]);
+  const [guestName, setGuestName] = useState('');
+  const [myRooms, setMyRooms] = useState([]);
+  const [openRooms, setOpenRooms] = useState([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
   const [roomsError, setRoomsError] = useState('');
   const [currentRoom, setCurrentRoom] = useState(null);
@@ -153,11 +174,11 @@ export default function CodeLab() {
   const [execution, setExecution] = useState({ output: '', error: '' });
   const [isExecuting, setIsExecuting] = useState(false);
   const [chatMessages, setChatMessages] = useState([]);
-  const [members, setMembers] = useState([]);
+  const [participants, setParticipants] = useState([]);
   const [cursors, setCursors] = useState({});
   const [versionHistory, setVersionHistory] = useState([]);
   const [showChat, setShowChat] = useState(false);
-  const [showManageMembers, setShowManageMembers] = useState(false);
+  const [showPeople, setShowPeople] = useState(false);
   const [showRoomSettings, setShowRoomSettings] = useState(false);
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const [joinPrefill, setJoinPrefill] = useState(null);
@@ -165,7 +186,9 @@ export default function CodeLab() {
   const [notice, setNotice] = useState(null);
 
   const currentRoomRef = useRef(null);
-  const membersRef = useRef([]);
+  const participantsRef = useRef([]);
+  const userRef = useRef(null);
+  const displayNameRef = useRef('');
   const loadRoomsRef = useRef(null);
   const roomIdRef = useRef(null);
   const codeRef = useRef('');
@@ -185,10 +208,26 @@ export default function CodeLab() {
   const roomsRequestRef = useRef(0);
   const joinNonceRef = useRef(0);
 
+  const accountName = isFullAccount ? getUserDisplayName(user) : '';
+  const displayName = isFullAccount
+    ? accountName
+    : guestName || (uid ? getDefaultGuestName(uid) : '');
+
   currentRoomRef.current = currentRoom;
-  membersRef.current = members;
+  participantsRef.current = participants;
+  userRef.current = user;
+  displayNameRef.current = displayName;
+
   const roomId = currentRoom?.room_id || '';
-  const isOwner = Boolean(currentRoom && userId && currentRoom.created_by === userId);
+  const isOwner = isRoomOwner(currentRoom, user);
+
+  useEffect(() => {
+    if (!uid || !isGuest) {
+      setGuestName('');
+      return;
+    }
+    setGuestName(readGuestName(uid) || getDefaultGuestName(uid));
+  }, [isGuest, uid]);
 
   const dismissNotice = useCallback(() => {
     clearTimeout(noticeTimerRef.current);
@@ -238,8 +277,8 @@ export default function CodeLab() {
         runAbortRef.current.abort();
         runAbortRef.current = null;
       }
-      if (oldRoomId && userId) {
-        deleteDoc(doc(db, 'rooms', oldRoomId, 'cursors', userId)).catch(() => {});
+      if (oldRoomId && uid) {
+        deleteDoc(doc(db, 'rooms', oldRoomId, 'cursors', uid)).catch(() => {});
       }
 
       if (copiedTimerRef.current) {
@@ -256,13 +295,13 @@ export default function CodeLab() {
       setCode('');
       setSyncState('saved');
       setChatMessages([]);
-      setMembers([]);
+      setParticipants([]);
       setCursors({});
       setVersionHistory([]);
       setExecution({ output: '', error: '' });
       setIsExecuting(false);
       setShowChat(false);
-      setShowManageMembers(false);
+      setShowPeople(false);
       setShowRoomSettings(false);
       setShowVersionHistory(false);
       setJoinPrefill(null);
@@ -271,7 +310,7 @@ export default function CodeLab() {
       if (nextNotice) showNotice(nextNotice, tone);
       if (loadRoomsRef.current) loadRoomsRef.current();
     },
-    [clearSyncTimers, navigate, showNotice, userId],
+    [clearSyncTimers, navigate, showNotice, uid],
   );
 
   const scheduleSync = (delay = SYNC_DEBOUNCE_MS) => {
@@ -372,13 +411,13 @@ export default function CodeLab() {
       setSyncState('saved');
       setCurrentRoom({ ...room, room_id: nextRoomId, content: initialCode });
       setChatMessages([]);
-      setMembers([]);
+      setParticipants([]);
       setCursors({});
       setVersionHistory([]);
       setExecution({ output: '', error: '' });
       setIsExecuting(false);
       setShowChat(false);
-      setShowManageMembers(false);
+      setShowPeople(false);
       setShowRoomSettings(false);
       setShowVersionHistory(false);
       setJoinPrefill(null);
@@ -390,55 +429,77 @@ export default function CodeLab() {
 
   const joinRoom = useCallback(
     async (room, password = '') => {
-      if (!userId) throw new Error('Sign in to join a room.');
+      if (!canUseFirestore || !uid) {
+        throw codedError(
+          'room/offline',
+          'Live rooms are unavailable in an on-device guest session. Sign in and try again.',
+        );
+      }
       const targetRoomId = room?.room_id;
       if (!targetRoomId) throw new Error('That room code is not valid.');
       if (room.is_active === false) throw new Error(`Room ${targetRoomId} has ended.`);
+      if (isRoomBanned(room, uid)) {
+        throw codedError('room/banned', 'You were removed from this room by the host.');
+      }
 
-      const owner = room.created_by === userId;
-      let isMember = owner;
+      const owner = isRoomOwner(room, user);
+      let participantSnap = null;
       if (!owner) {
         try {
-          const memberSnap = await getDoc(doc(db, 'rooms', targetRoomId, 'members', userId));
-          isMember = memberSnap.exists();
+          participantSnap = await getDoc(doc(db, 'rooms', targetRoomId, 'participants', uid));
         } catch (error) {
           throw friendlyRoomError(error, 'Could not check your access to that room. Try again.');
         }
       }
+      const alreadyParticipant = Boolean(participantSnap?.exists());
 
-      if (!isMember) {
-        if (isPasswordProtected(room)) {
-          if (!password) {
-            throw new Error(
-              isRoomPrivate(room)
-                ? 'That room is private. Enter its room password to join.'
-                : 'That room needs a password to join.',
-            );
-          }
-          const valid = await verifyPassword(password, room);
-          if (!valid) throw new Error('That room password is incorrect.');
-        } else if (isRoomPrivate(room)) {
-          throw new Error('That room is private. Ask the owner to add you as a member.');
+      let legacyMember = false;
+      if (!owner && !alreadyParticipant && user?.email) {
+        try {
+          const legacySnap = await getDoc(doc(db, 'rooms', targetRoomId, 'members', user.email));
+          legacyMember = legacySnap.exists();
+        } catch (error) {
+          console.warn('Could not check legacy room membership', error);
         }
       }
 
+      if (!alreadyParticipant && !legacyMember) {
+        if (isPasswordProtected(room)) {
+          if (!password) {
+            throw codedError('room/password-required', 'That room needs a password to join.');
+          }
+          const valid = await verifyPassword(password, room);
+          if (!valid) throw new Error('That room password is incorrect.');
+        }
+      }
+
+      const participantName =
+        sanitizeDisplayName(displayName) || getDefaultGuestName(uid) || 'Guest';
+      const participantRef = doc(db, 'rooms', targetRoomId, 'participants', uid);
+
       try {
-        await setDoc(
-          doc(db, 'rooms', targetRoomId, 'members', userId),
-          {
-            email: userId,
-            role: owner ? 'owner' : 'member',
+        if (alreadyParticipant) {
+          const previousName = participantSnap?.data()?.displayName || '';
+          if (previousName !== participantName) {
+            await updateDoc(participantRef, { displayName: participantName });
+          }
+        } else {
+          await setDoc(participantRef, {
+            uid,
+            displayName: participantName,
+            email: user?.email || '',
+            isGuest: Boolean(isGuest),
+            role: owner ? 'owner' : 'participant',
             joined_at: new Date().toISOString(),
-          },
-          { merge: true },
-        );
+          });
+        }
       } catch (error) {
         throw friendlyRoomError(error, 'Could not join that room right now. Try again.');
       }
 
       enterRoom({ ...room, room_id: targetRoomId });
     },
-    [enterRoom, userId],
+    [canUseFirestore, displayName, enterRoom, isGuest, uid, user],
   );
 
   const createRoom = useCallback(
@@ -449,9 +510,13 @@ export default function CodeLab() {
       password = '',
       roomId: presetRoomId = '',
     }) => {
-      if (!userId) throw new Error('Sign in to create a room.');
+      if (!isFullAccount || !canUseFirestore) {
+        throw new Error('Sign in with Google or GitHub to host a room.');
+      }
       const trimmedName = String(name || '').trim();
       if (!trimmedName) throw new Error('Give the room a name.');
+      if (trimmedName.length > 80) throw new Error('Room names can be up to 80 characters.');
+      if (!getCodeLabLanguage(language)) throw new Error('Pick a supported language.');
 
       let nextRoomId = presetRoomId;
       if (!nextRoomId) {
@@ -480,6 +545,7 @@ export default function CodeLab() {
       }
 
       const nowIso = new Date().toISOString();
+      const hostName = sanitizeDisplayName(displayName) || user?.email || 'Host';
       const roomData = {
         room_id: nextRoomId,
         room_name: trimmedName,
@@ -487,7 +553,12 @@ export default function CodeLab() {
         content: '',
         is_active: true,
         created_date: nowIso,
-        created_by: userId,
+        created_by: user?.email || '',
+        owner_uid: uid,
+        owner_name: hostName,
+        mutedUsers: [],
+        banned_uids: [],
+        banned_users: [],
         isPrivate: Boolean(isPrivate),
         password: null,
         password_hash: passwordHash,
@@ -500,19 +571,22 @@ export default function CodeLab() {
       }
 
       try {
-        await setDoc(doc(db, 'rooms', nextRoomId, 'members', userId), {
-          email: userId,
+        await setDoc(doc(db, 'rooms', nextRoomId, 'participants', uid), {
+          uid,
+          displayName: hostName,
+          email: user?.email || '',
+          isGuest: false,
           role: 'owner',
           joined_at: nowIso,
         });
       } catch (error) {
-        console.warn('Could not add the owner to the member list', error);
+        console.warn('Could not add the host to the participant list', error);
       }
 
       enterRoom(roomData);
       return roomData;
     },
-    [enterRoom, userId],
+    [canUseFirestore, displayName, enterRoom, isFullAccount, uid, user],
   );
 
   const handleJoinByCode = useCallback(
@@ -524,7 +598,10 @@ export default function CodeLab() {
       try {
         snapshot = await getDoc(doc(db, 'rooms', codeValue));
       } catch (error) {
-        throw friendlyRoomError(error, 'Could not look up that room code. Check your connection and try again.');
+        throw friendlyRoomError(
+          error,
+          'Could not look up that room code. Check your connection and try again.',
+        );
       }
       if (!snapshot.exists()) {
         throw new Error(`No room uses the code ${codeValue}. Check the code and try again.`);
@@ -536,148 +613,191 @@ export default function CodeLab() {
     [joinRoom],
   );
 
+  const prefillsJoinForm = useCallback((codeValue, hint) => {
+    joinNonceRef.current += 1;
+    setJoinPrefill({ code: codeValue, nonce: joinNonceRef.current, hint });
+  }, []);
+
   const enterListedRoom = useCallback(
     async (listedRoomId) => {
+      const dropRoom = () => {
+        setMyRooms((prev) => prev.filter((item) => item.room_id !== listedRoomId));
+        setOpenRooms((prev) => prev.filter((item) => item.room_id !== listedRoomId));
+      };
       try {
         const snapshot = await getDoc(doc(db, 'rooms', listedRoomId));
         if (!snapshot.exists()) {
-          setRooms((prev) => prev.filter((item) => item.room_id !== listedRoomId));
+          dropRoom();
           showNotice('That room no longer exists.', 'info');
           return;
         }
         const room = { ...(snapshot.data() || {}), room_id: listedRoomId };
         if (room.is_active === false) {
-          setRooms((prev) => prev.filter((item) => item.room_id !== listedRoomId));
+          dropRoom();
           showNotice(`Room ${listedRoomId} has ended.`, 'info');
+          return;
+        }
+        if (isRoomBanned(room, uid)) {
+          dropRoom();
+          showNotice('You were removed from that room by the host.', 'info');
           return;
         }
         await joinRoom(room, '');
       } catch (error) {
+        if (error?.code === 'room/password-required') {
+          prefillsJoinForm(listedRoomId, 'This room needs a password. Enter it below to join.');
+          showNotice('That room needs a password. Enter it in the Join a room form.', 'info');
+          return;
+        }
         showNotice(error?.message || 'Could not join that room. Try again.', 'error');
       }
     },
-    [joinRoom, showNotice],
+    [joinRoom, prefillsJoinForm, showNotice, uid],
   );
 
   const loadRooms = useCallback(async () => {
-    if (!userId) return;
+    if (!canUseFirestore || !uid) return;
     const requestId = roomsRequestRef.current + 1;
     roomsRequestRef.current = requestId;
     setRoomsLoading(true);
     setRoomsError('');
 
     try {
-      const userRooms = await withRetry(async () => {
+      const result = await withRetry(async () => {
         const snapshot = await getDocs(
           query(collection(db, 'rooms'), where('is_active', '==', true)),
         );
-        const entries = [];
+        const rooms = [];
         snapshot.forEach((roomDoc) => {
-          const data = roomDoc.data() || {};
-          const room = { ...data, room_id: roomDoc.id };
-          if (data.created_by === userId) {
-            entries.push({ room, memberRef: null });
-          } else {
-            entries.push({ room, memberRef: doc(db, 'rooms', roomDoc.id, 'members', userId) });
-          }
+          rooms.push({ ...(roomDoc.data() || {}), room_id: roomDoc.id });
         });
 
-        const checks = await Promise.all(
-          entries.map(async (entry) => {
-            if (!entry.memberRef) return entry.room;
-            const memberSnap = await getDoc(entry.memberRef);
-            return memberSnap.exists() ? entry.room : null;
-          }),
-        );
-        return checks.filter(Boolean);
+        const mine = [];
+        const open = [];
+        for (const room of rooms) {
+          if (isRoomOwner(room, user)) {
+            mine.push(room);
+            continue;
+          }
+          let joined = false;
+          try {
+            const participantSnap = await getDoc(
+              doc(db, 'rooms', room.room_id, 'participants', uid),
+            );
+            joined = participantSnap.exists();
+          } catch (error) {
+            if (error?.code !== 'permission-denied' && error?.code !== 'not-found') throw error;
+          }
+          if (joined) {
+            mine.push(room);
+          } else if (!isRoomBanned(room, uid) && !isRoomPrivate(room)) {
+            open.push(room);
+          }
+        }
+        return {
+          mine: sortRoomsNewestFirst(mine),
+          open: sortRoomsNewestFirst(open).slice(0, OPEN_ROOMS_LIMIT),
+        };
       }, 3, 700);
 
       if (roomsRequestRef.current !== requestId) return;
-      setRooms(sortRoomsNewestFirst(userRooms));
+      setMyRooms(result.mine);
+      setOpenRooms(result.open);
     } catch (error) {
       console.warn('Could not load rooms', error);
       if (roomsRequestRef.current === requestId) {
-        setRoomsError('Could not load your rooms right now. Check your connection and try again.');
+        setRoomsError('Could not load rooms right now. Check your connection and try again.');
       }
     } finally {
       if (roomsRequestRef.current === requestId) setRoomsLoading(false);
     }
-  }, [userId]);
+  }, [canUseFirestore, uid, user]);
   loadRoomsRef.current = loadRooms;
 
-  const leaveRoom = useCallback(
-    async () => {
-      const targetRoomId = roomIdRef.current;
-      if (!targetRoomId || !userId) return;
+  const leaveRoom = useCallback(async () => {
+    const targetRoomId = roomIdRef.current;
+    if (!targetRoomId || !uid) return;
 
-      leavingRef.current = true;
-      if (cursorTimerRef.current) {
-        clearTimeout(cursorTimerRef.current);
-        cursorTimerRef.current = null;
-      }
-      pendingCursorRef.current = null;
-      try {
-        if (flushCodeRef.current) {
-          try {
-            await flushCodeRef.current();
-          } catch (error) {
-            console.warn('Could not flush code before leaving', error);
-          }
-        }
-        if (pendingWriteRef.current && roomIdRef.current === targetRoomId) {
-          try {
-            await updateDoc(doc(db, 'rooms', targetRoomId), { content: codeRef.current });
-            pendingWriteRef.current = false;
-          } catch (error) {
-            console.warn('Could not flush code before leaving', error);
-          }
-        }
+    leavingRef.current = true;
+    if (cursorTimerRef.current) {
+      clearTimeout(cursorTimerRef.current);
+      cursorTimerRef.current = null;
+    }
+    pendingCursorRef.current = null;
+    try {
+      if (flushCodeRef.current) {
         try {
-          await deleteDoc(doc(db, 'rooms', targetRoomId, 'members', userId));
+          await flushCodeRef.current();
         } catch (error) {
-          console.warn('Could not remove membership on leave', error);
+          console.warn('Could not flush code before leaving', error);
         }
+      }
+      if (pendingWriteRef.current && roomIdRef.current === targetRoomId) {
         try {
-          await deleteDoc(doc(db, 'rooms', targetRoomId, 'cursors', userId));
+          await updateDoc(doc(db, 'rooms', targetRoomId), { content: codeRef.current });
+          pendingWriteRef.current = false;
         } catch (error) {
-          console.warn('Could not remove cursor on leave', error);
+          console.warn('Could not flush code before leaving', error);
         }
-      } finally {
-        exitRoom();
-        leavingRef.current = false;
       }
-    },
-    [exitRoom, userId],
-  );
-
-  const deleteRoom = useCallback(
-    async () => {
-      const targetRoomId = roomIdRef.current;
-      if (!targetRoomId) throw new Error('You are not in a room right now.');
-      if (currentRoomRef.current?.created_by !== userId) {
-        throw new Error('Only the room owner can end this room.');
-      }
-
       try {
-        await updateDoc(doc(db, 'rooms', targetRoomId), { is_active: false });
+        await deleteDoc(doc(db, 'rooms', targetRoomId, 'participants', uid));
       } catch (error) {
-        throw friendlyRoomError(error, 'Could not end the room. Try again.');
+        console.warn('Could not remove participation on leave', error);
       }
+      try {
+        await deleteDoc(doc(db, 'rooms', targetRoomId, 'presence', uid));
+      } catch (error) {
+        console.warn('Could not remove presence on leave', error);
+      }
+      try {
+        await deleteDoc(doc(db, 'rooms', targetRoomId, 'cursors', uid));
+      } catch (error) {
+        console.warn('Could not remove cursor on leave', error);
+      }
+    } finally {
+      exitRoom();
+      leavingRef.current = false;
+    }
+  }, [exitRoom, uid]);
 
-      if (leavingRef.current) return;
-      exitRoom({ notice: 'Room ended.', tone: 'success' });
-    },
-    [exitRoom, userId],
-  );
+  const deleteRoom = useCallback(async () => {
+    const targetRoomId = roomIdRef.current;
+    if (!targetRoomId) throw new Error('You are not in a room right now.');
+    if (!isRoomOwner(currentRoomRef.current, userRef.current)) {
+      throw new Error('Only the room host can end this room.');
+    }
+
+    try {
+      await updateDoc(doc(db, 'rooms', targetRoomId), { is_active: false });
+    } catch (error) {
+      throw friendlyRoomError(error, 'Could not end the room. Try again.');
+    }
+
+    if (leavingRef.current) return;
+    exitRoom({ notice: 'Room ended.', tone: 'success' });
+  }, [exitRoom]);
 
   const updateRoomSettings = useCallback(
-    async ({ isPrivate, password }) => {
+    async ({ name, language, isPrivate, password, removePassword = false }) => {
       const targetRoomId = roomIdRef.current;
       const room = currentRoomRef.current;
       if (!targetRoomId || !room) throw new Error('You are not in a room right now.');
-      if (room.created_by !== userId) throw new Error('Only the room owner can change room settings.');
+      if (!isRoomOwner(room, userRef.current)) {
+        throw new Error('Only the room host can change room settings.');
+      }
 
-      const updates = { isPrivate: Boolean(isPrivate) };
+      const trimmedName = String(name ?? '').trim();
+      if (!trimmedName) throw new Error('Give the room a name.');
+      if (trimmedName.length > 80) throw new Error('Room names can be up to 80 characters.');
+      if (language && !getCodeLabLanguage(language)) throw new Error('Pick a supported language.');
+
+      const updates = {
+        room_name: trimmedName,
+        language: language || room.language || DEFAULT_CODELAB_LANGUAGE,
+        isPrivate: Boolean(isPrivate),
+      };
+
       if (password) {
         try {
           updates.password_hash = await hashPassword(password);
@@ -685,6 +805,9 @@ export default function CodeLab() {
         } catch {
           throw new Error('Could not secure that room password. Try again.');
         }
+      } else if (removePassword) {
+        updates.password_hash = null;
+        updates.password = null;
       } else if (room.password && !room.password_hash) {
         try {
           updates.password_hash = await hashPassword(room.password);
@@ -701,243 +824,357 @@ export default function CodeLab() {
       } catch (error) {
         throw friendlyRoomError(error, 'Could not save room settings. Try again.');
       }
+      showNotice('Room settings saved.', 'success');
     },
-    [userId],
+    [showNotice],
   );
 
-  const addMember = useCallback(
-    async (rawEmail) => {
+  const toggleParticipantMuted = useCallback(
+    async (targetUid) => {
       const targetRoomId = roomIdRef.current;
-      if (!targetRoomId) throw new Error('You are not in a room right now.');
-      if (currentRoomRef.current?.created_by !== userId) {
-        throw new Error('Only the room owner can add members.');
+      const room = currentRoomRef.current;
+      if (!targetRoomId || !room) throw new Error('You are not in a room right now.');
+      if (!isRoomOwner(room, userRef.current)) {
+        throw new Error('Only the room host can mute people.');
       }
-      const email = String(rawEmail || '').trim().toLowerCase();
-      if (!EMAIL_PATTERN.test(email)) throw new Error('Enter a valid email address.');
-      if (email === userId) throw new Error('You are already in this room as the owner.');
-      if (membersRef.current.some((member) => (member.email || member.id || '').toLowerCase() === email)) {
-        throw new Error(`${email} is already a member.`);
-      }
+      if (!targetUid || targetUid === uid) throw new Error('You cannot mute yourself.');
+      const target = participantsRef.current.find((person) => person.uid === targetUid);
+      if (target?.role === 'owner') throw new Error('The host cannot be muted.');
 
+      const muted = Array.isArray(room.mutedUsers) ? room.mutedUsers : [];
+      const isMuted = muted.includes(targetUid);
       try {
-        await setDoc(doc(db, 'rooms', targetRoomId, 'members', email), {
-          email,
-          role: 'member',
-          joined_at: new Date().toISOString(),
+        await updateDoc(doc(db, 'rooms', targetRoomId), {
+          mutedUsers: isMuted ? arrayRemove(targetUid) : arrayUnion(targetUid),
         });
       } catch (error) {
-        if (error?.code === 'permission-denied') {
-          throw new Error('Could not add that member right now. Ask them to join with the room code instead.');
+        throw friendlyRoomError(error, 'Could not update that person. Try again.');
+      }
+    },
+    [uid],
+  );
+
+  const muteAllParticipants = useCallback(async () => {
+    const targetRoomId = roomIdRef.current;
+    const room = currentRoomRef.current;
+    if (!targetRoomId || !room) throw new Error('You are not in a room right now.');
+    if (!isRoomOwner(room, userRef.current)) {
+      throw new Error('Only the room host can mute everyone.');
+    }
+    const targets = participantsRef.current
+      .filter((person) => person?.uid && person.uid !== uid && person.role !== 'owner')
+      .map((person) => person.uid);
+    try {
+      await updateDoc(doc(db, 'rooms', targetRoomId), { mutedUsers: targets });
+    } catch (error) {
+      throw friendlyRoomError(error, 'Could not mute everyone right now. Try again.');
+    }
+  }, [uid]);
+
+  const unmuteAllParticipants = useCallback(async () => {
+    const targetRoomId = roomIdRef.current;
+    const room = currentRoomRef.current;
+    if (!targetRoomId || !room) throw new Error('You are not in a room right now.');
+    if (!isRoomOwner(room, userRef.current)) {
+      throw new Error('Only the room host can unmute everyone.');
+    }
+    try {
+      await updateDoc(doc(db, 'rooms', targetRoomId), { mutedUsers: [] });
+    } catch (error) {
+      throw friendlyRoomError(error, 'Could not unmute everyone right now. Try again.');
+    }
+  }, []);
+
+  const removeParticipant = useCallback(async (person) => {
+    const targetRoomId = roomIdRef.current;
+    const room = currentRoomRef.current;
+    const targetUid = typeof person === 'string' ? person : person?.uid;
+    if (!targetRoomId || !room) throw new Error('You are not in a room right now.');
+    if (!isRoomOwner(room, userRef.current)) {
+      throw new Error('Only the room host can remove people.');
+    }
+    if (!targetUid) throw new Error('That person is not in this room.');
+    if (targetUid === uid) throw new Error('You cannot remove yourself. Leave the room instead.');
+    const target = participantsRef.current.find((entry) => entry.uid === targetUid);
+    if (target?.role === 'owner') throw new Error('The host cannot be removed.');
+
+    const targetName = sanitizeDisplayName(target?.displayName) || 'Guest';
+    const roomRef = doc(db, 'rooms', targetRoomId);
+
+    try {
+      await updateDoc(roomRef, {
+        banned_uids: arrayUnion(targetUid),
+        banned_users: arrayUnion({
+          uid: targetUid,
+          displayName: targetName,
+          email: target?.email || '',
+          bannedAt: Date.now(),
+        }),
+        mutedUsers: arrayRemove(targetUid),
+      });
+    } catch (error) {
+      throw friendlyRoomError(error, 'Could not remove that person. Try again.');
+    }
+
+    try {
+      await deleteDoc(doc(db, 'rooms', targetRoomId, 'participants', targetUid));
+    } catch (error) {
+      console.warn('Could not delete removed participant', error);
+    }
+    try {
+      await deleteDoc(doc(db, 'rooms', targetRoomId, 'presence', targetUid));
+    } catch (error) {
+      console.warn('Could not delete removed presence', error);
+    }
+    try {
+      await deleteDoc(doc(db, 'rooms', targetRoomId, 'cursors', targetUid));
+    } catch (error) {
+      console.warn('Could not delete removed cursor', error);
+    }
+
+    // Best-effort cleanup of any pending audio signaling for the removed uid.
+    try {
+      const signalingRef = collection(db, 'rooms', targetRoomId, 'signaling');
+      const [fromSnap, toSnap] = await Promise.all([
+        getDocs(query(signalingRef, where('from', '==', targetUid))),
+        getDocs(query(signalingRef, where('to', '==', targetUid))),
+      ]);
+      const stale = new Map();
+      fromSnap.forEach((signalDoc) => stale.set(signalDoc.id, signalDoc.ref));
+      toSnap.forEach((signalDoc) => stale.set(signalDoc.id, signalDoc.ref));
+      await Promise.allSettled([...stale.values()].map((ref) => deleteDoc(ref)));
+    } catch (error) {
+      console.warn('Could not clean up signaling for removed person', error);
+    }
+  }, [uid]);
+
+  const unbanUser = useCallback(async (targetUid) => {
+    const targetRoomId = roomIdRef.current;
+    const room = currentRoomRef.current;
+    if (!targetRoomId || !room) throw new Error('You are not in a room right now.');
+    if (!isRoomOwner(room, userRef.current)) {
+      throw new Error('Only the room host can allow people back in.');
+    }
+    if (!targetUid) throw new Error('That person is not on the removed list.');
+
+    const nextUids = (Array.isArray(room.banned_uids) ? room.banned_uids : []).filter(
+      (value) => value !== targetUid,
+    );
+    const nextUsers = (Array.isArray(room.banned_users) ? room.banned_users : []).filter(
+      (entry) => entry?.uid !== targetUid,
+    );
+    try {
+      await updateDoc(doc(db, 'rooms', targetRoomId), {
+        banned_uids: nextUids,
+        banned_users: nextUsers,
+      });
+    } catch (error) {
+      throw friendlyRoomError(error, 'Could not allow that person back in. Try again.');
+    }
+  }, []);
+
+  const renameSelf = useCallback(
+    async (rawName) => {
+      const clean = cleanGuestName(rawName);
+      if (!isGuest) throw new Error('Your name comes from your account.');
+      if (!uid) throw new Error('Your session is not ready yet. Try again in a moment.');
+
+      const targetRoomId = roomIdRef.current;
+      if (targetRoomId && canUseFirestore) {
+        try {
+          await updateDoc(doc(db, 'rooms', targetRoomId, 'participants', uid), {
+            displayName: clean,
+          });
+        } catch (error) {
+          throw friendlyRoomError(error, 'Could not save your name right now. Try again.');
         }
-        throw friendlyRoomError(error, 'Could not add that member right now. Ask them to join with the room code instead.');
+        writeGuestName(uid, clean);
+        setGuestName(clean);
+        setDoc(
+          doc(db, 'rooms', targetRoomId, 'presence', uid),
+          { displayName: clean },
+          { merge: true },
+        ).catch((error) => console.warn('Could not update presence name', error));
+        return;
       }
+
+      writeGuestName(uid, clean);
+      setGuestName(clean);
     },
-    [userId],
+    [canUseFirestore, isGuest, uid],
   );
 
-  const removeMember = useCallback(
-    async (rawEmail) => {
-      const targetRoomId = roomIdRef.current;
-      if (!targetRoomId) throw new Error('You are not in a room right now.');
-      if (currentRoomRef.current?.created_by !== userId) {
-        throw new Error('Only the room owner can remove members.');
-      }
-      const email = String(rawEmail || '').trim().toLowerCase();
-      if (!email) throw new Error('That member is not valid.');
-      if (email === userId) throw new Error('You cannot remove yourself from the room.');
-      if (email === (currentRoomRef.current?.created_by || '').toLowerCase()) {
-        throw new Error('The room owner cannot be removed.');
-      }
-
-      const member = membersRef.current.find(
-        (entry) =>
-          (entry.email || entry.id || '').toLowerCase() === email ||
-          (entry.id || '').toLowerCase() === email,
+  const saveVersionManual = useCallback(async () => {
+    const targetRoomId = roomIdRef.current;
+    if (!targetRoomId || !isRoomOwner(currentRoomRef.current, userRef.current)) {
+      throw new Error('Only the room host can save versions.');
+    }
+    try {
+      await writeVersionSnapshot(
+        targetRoomId,
+        codeRef.current,
+        uid,
+        sanitizeDisplayName(displayNameRef.current) || 'Host',
       );
-      const docId = member?.id || email;
+    } catch (error) {
+      throw friendlyRoomError(error, 'Could not save a version right now. Try again.');
+    }
+    showNotice('Version saved.', 'success');
+  }, [showNotice, uid]);
 
-      try {
-        await deleteDoc(doc(db, 'rooms', targetRoomId, 'members', docId));
-      } catch (error) {
-        throw friendlyRoomError(error, 'Could not remove that member. Try again.');
+  const restoreVersion = useCallback(async (version) => {
+    const targetRoomId = roomIdRef.current;
+    if (!targetRoomId || !isRoomOwner(currentRoomRef.current, userRef.current)) {
+      throw new Error('Only the room host can restore versions.');
+    }
+    const content = typeof version?.content === 'string' ? version.content : '';
+    const previousCode = codeRef.current;
+    const previousPending = pendingWriteRef.current;
+
+    clearSyncTimers();
+    editSeqRef.current += 1;
+    const restoreSeq = editSeqRef.current;
+    pendingWriteRef.current = true;
+    writingRef.current = true;
+    codeRef.current = content;
+    setCode(content);
+    setSyncState('saving');
+
+    try {
+      await updateDoc(doc(db, 'rooms', targetRoomId), { content });
+      if (roomIdRef.current !== targetRoomId) return;
+      lastSyncedSeqRef.current = restoreSeq;
+      if (editSeqRef.current === restoreSeq) {
+        pendingWriteRef.current = false;
+        setSyncState('saved');
+      } else {
+        pendingWriteRef.current = true;
+        setSyncState('saving');
+        scheduleSyncRef.current?.(SYNC_DEBOUNCE_MS);
       }
-    },
-    [userId],
-  );
-
-  const saveVersionManual = useCallback(
-    async () => {
-      const targetRoomId = roomIdRef.current;
-      if (!targetRoomId || currentRoomRef.current?.created_by !== userId) {
-        throw new Error('Only the room owner can save versions.');
-      }
-      try {
-        await writeVersionSnapshot(targetRoomId, codeRef.current, userId);
-      } catch (error) {
-        throw friendlyRoomError(error, 'Could not save a version right now. Try again.');
-      }
-    },
-    [userId],
-  );
-
-  const restoreVersion = useCallback(
-    async (version) => {
-      const targetRoomId = roomIdRef.current;
-      if (!targetRoomId || currentRoomRef.current?.created_by !== userId) {
-        throw new Error('Only the room owner can restore versions.');
-      }
-      const content = typeof version?.content === 'string' ? version.content : '';
-      const previousCode = codeRef.current;
-      const previousPending = pendingWriteRef.current;
-
-      clearSyncTimers();
-      editSeqRef.current += 1;
-      const restoreSeq = editSeqRef.current;
-      pendingWriteRef.current = true;
-      writingRef.current = true;
-      codeRef.current = content;
-      setCode(content);
-      setSyncState('saving');
-
-      try {
-        await updateDoc(doc(db, 'rooms', targetRoomId), { content });
-        if (roomIdRef.current !== targetRoomId) return;
-        lastSyncedSeqRef.current = restoreSeq;
+      setShowVersionHistory(false);
+      showNotice('Version restored.', 'success');
+    } catch (error) {
+      if (roomIdRef.current === targetRoomId) {
         if (editSeqRef.current === restoreSeq) {
-          pendingWriteRef.current = false;
-          setSyncState('saved');
+          editSeqRef.current += 1;
+          codeRef.current = previousCode;
+          setCode(previousCode);
+          pendingWriteRef.current = previousPending;
+          if (previousPending) {
+            setSyncState('error');
+            clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
+              if (flushCodeRef.current) flushCodeRef.current();
+            }, SYNC_RETRY_MS);
+          } else {
+            setSyncState('saved');
+          }
         } else {
           pendingWriteRef.current = true;
           setSyncState('saving');
           scheduleSyncRef.current?.(SYNC_DEBOUNCE_MS);
         }
-        setShowVersionHistory(false);
-      } catch (error) {
-        if (roomIdRef.current === targetRoomId) {
-          if (editSeqRef.current === restoreSeq) {
-            editSeqRef.current += 1;
-            codeRef.current = previousCode;
-            setCode(previousCode);
-            pendingWriteRef.current = previousPending;
-            if (previousPending) {
-              setSyncState('error');
-              clearTimeout(retryTimerRef.current);
-              retryTimerRef.current = setTimeout(() => {
-                retryTimerRef.current = null;
-                if (flushCodeRef.current) flushCodeRef.current();
-              }, SYNC_RETRY_MS);
-            } else {
-              setSyncState('saved');
-            }
-          } else {
-            pendingWriteRef.current = true;
-            setSyncState('saving');
-            scheduleSyncRef.current?.(SYNC_DEBOUNCE_MS);
-          }
+      }
+      throw friendlyRoomError(error, 'Could not restore that version. Try again.');
+    } finally {
+      if (roomIdRef.current === targetRoomId) writingRef.current = false;
+    }
+  }, [showNotice]);
+
+  const executeCode = useCallback(async () => {
+    const room = currentRoomRef.current;
+    const targetRoomId = roomIdRef.current;
+    if (!room || !targetRoomId || runAbortRef.current) return;
+
+    const languageInfo = getCodeLabLanguage(room.language);
+    if (!languageInfo?.version) {
+      setExecution({ output: '', error: 'Running is not available for this language.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    runAbortRef.current = controller;
+    setIsExecuting(true);
+    setExecution({ output: '', error: '' });
+    const timeoutId = setTimeout(() => controller.abort(), EXECUTION_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(CODE_RUNNER_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: languageInfo.value,
+          version: languageInfo.version,
+          code: codeRef.current,
+          input: '',
+        }),
+        signal: controller.signal,
+      });
+
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok) {
+        let message;
+        if (response.status === 429) {
+          message = 'The code runner is busy right now. Wait a moment and try again.';
+        } else if (response.status >= 500) {
+          message = 'The code runner is having trouble right now. Try again in a moment.';
+        } else {
+          message = `The code runner could not run this code (HTTP ${response.status}).`;
         }
-        throw friendlyRoomError(error, 'Could not restore that version. Try again.');
-      } finally {
-        if (roomIdRef.current === targetRoomId) writingRef.current = false;
-      }
-    },
-    [userId],
-  );
-
-  const executeCode = useCallback(
-    async () => {
-      const room = currentRoomRef.current;
-      const targetRoomId = roomIdRef.current;
-      if (!room || !targetRoomId || runAbortRef.current) return;
-
-      const languageInfo = getCodeLabLanguage(room.language);
-      if (!languageInfo?.version) {
-        setExecution({ output: '', error: 'Running is not available for this language.' });
-        return;
+        const details = typeof payload?.details === 'string' ? payload.details.trim() : '';
+        if (details) message += `\n${details.slice(0, 400)}`;
+        throw new Error(message);
       }
 
-      const controller = new AbortController();
-      runAbortRef.current = controller;
-      setIsExecuting(true);
-      setExecution({ output: '', error: '' });
-      const timeoutId = setTimeout(() => controller.abort(), EXECUTION_TIMEOUT_MS);
+      const stdout = typeof payload?.stdout === 'string' ? payload.stdout : '';
+      const stderr = typeof payload?.stderr === 'string' ? payload.stderr : '';
+      const output =
+        [stdout, stderr].filter((part) => part.trim().length > 0).join('\n') || 'No output';
+      if (roomIdRef.current !== targetRoomId) return;
+
+      setExecution({ output, error: '' });
 
       try {
-        const response = await fetch(CODE_RUNNER_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            language: languageInfo.value,
-            version: languageInfo.version,
-            code: codeRef.current,
-            input: '',
-          }),
-          signal: controller.signal,
+        await addDoc(collection(db, 'rooms', targetRoomId, 'execution_results'), {
+          output,
+          executed_by: uid,
+          timestamp: Date.now(),
         });
-
-        let payload = null;
-        try {
-          payload = await response.json();
-        } catch {
-          payload = null;
-        }
-
-        if (!response.ok) {
-          let message;
-          if (response.status === 429) {
-            message = 'The code runner is busy right now. Wait a moment and try again.';
-          } else if (response.status >= 500) {
-            message = 'The code runner is having trouble right now. Try again in a moment.';
-          } else {
-            message = `The code runner could not run this code (HTTP ${response.status}).`;
-          }
-          const details = typeof payload?.details === 'string' ? payload.details.trim() : '';
-          if (details) message += `\n${details.slice(0, 400)}`;
-          throw new Error(message);
-        }
-
-        const stdout = typeof payload?.stdout === 'string' ? payload.stdout : '';
-        const stderr = typeof payload?.stderr === 'string' ? payload.stderr : '';
-        const output =
-          [stdout, stderr].filter((part) => part.trim().length > 0).join('\n') || 'No output';
-        if (roomIdRef.current !== targetRoomId) return;
-
-        setExecution({ output, error: '' });
-
-        try {
-          await addDoc(collection(db, 'rooms', targetRoomId, 'execution_results'), {
-            output,
-            executed_by: userId,
-            timestamp: Date.now(),
-          });
-        } catch (error) {
-          console.warn('Could not save run result', error);
-        }
       } catch (error) {
-        if (roomIdRef.current !== targetRoomId) return;
-        if (error?.name === 'AbortError') {
-          setExecution({
-            output: '',
-            error: `The code runner took longer than ${EXECUTION_TIMEOUT_MS / 1000} seconds to respond. Try again.`,
-          });
-        } else if (
-          error instanceof TypeError ||
-          /failed to fetch|networkerror|load failed/i.test(error?.message || '')
-        ) {
-          setExecution({
-            output: '',
-            error: 'Could not reach the code runner. Check your connection and try again.',
-          });
-        } else {
-          setExecution({ output: '', error: error?.message || 'Could not run that code. Try again.' });
-        }
-      } finally {
-        clearTimeout(timeoutId);
-        if (runAbortRef.current === controller) runAbortRef.current = null;
-        if (roomIdRef.current === targetRoomId) setIsExecuting(false);
+        console.warn('Could not save run result', error);
       }
-    },
-    [userId],
-  );
+    } catch (error) {
+      if (roomIdRef.current !== targetRoomId) return;
+      if (error?.name === 'AbortError') {
+        setExecution({
+          output: '',
+          error: `The code runner took longer than ${EXECUTION_TIMEOUT_MS / 1000} seconds to respond. Try again.`,
+        });
+      } else if (
+        error instanceof TypeError ||
+        /failed to fetch|networkerror|load failed/i.test(error?.message || '')
+      ) {
+        setExecution({
+          output: '',
+          error: 'Could not reach the code runner. Check your connection and try again.',
+        });
+      } else {
+        setExecution({ output: '', error: error?.message || 'Could not run that code. Try again.' });
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (runAbortRef.current === controller) runAbortRef.current = null;
+      if (roomIdRef.current === targetRoomId) setIsExecuting(false);
+    }
+  }, [uid]);
 
   const handleSendMessage = useCallback(
     async (text) => {
@@ -946,15 +1183,15 @@ export default function CodeLab() {
       try {
         await addDoc(collection(db, 'rooms', targetRoomId, 'messages'), {
           content: text,
-          sender: userId,
-          displayName: displayName || userId,
+          sender: uid,
+          displayName: sanitizeDisplayName(displayNameRef.current) || 'Guest',
           timestamp: Date.now(),
         });
       } catch (error) {
         throw friendlyRoomError(error, 'Could not send that message. Try again.');
       }
     },
-    [displayName, userId],
+    [uid],
   );
 
   const handleCursorChange = useCallback(
@@ -964,7 +1201,7 @@ export default function CodeLab() {
       pendingCursorRef.current = {
         roomId: targetRoomId,
         position,
-        displayName: displayName || userId,
+        displayName: sanitizeDisplayName(displayNameRef.current) || 'Guest',
       };
       if (cursorTimerRef.current) return;
       cursorTimerRef.current = setTimeout(() => {
@@ -972,14 +1209,14 @@ export default function CodeLab() {
         const pending = pendingCursorRef.current;
         pendingCursorRef.current = null;
         if (!pending || roomIdRef.current !== pending.roomId) return;
-        setDoc(doc(db, 'rooms', pending.roomId, 'cursors', userId), {
+        setDoc(doc(db, 'rooms', pending.roomId, 'cursors', uid), {
           position: pending.position,
           displayName: pending.displayName,
           lastUpdated: Date.now(),
         }).catch((error) => console.warn('Could not update cursor', error));
       }, CURSOR_WRITE_DELAY_MS);
     },
-    [displayName, userId],
+    [uid],
   );
 
   const copyText = useCallback(
@@ -1030,20 +1267,29 @@ export default function CodeLab() {
   );
 
   const clearExecution = useCallback(() => setExecution({ output: '', error: '' }), []);
-  const closeMembers = useCallback(() => setShowManageMembers(false), []);
+  const closePeople = useCallback(() => setShowPeople(false), []);
   const closeRoomSettings = useCallback(() => setShowRoomSettings(false), []);
   const closeVersionHistory = useCallback(() => setShowVersionHistory(false), []);
+  const goToSignIn = useCallback(
+    () => navigate('/login', { state: { from: '/codelab' } }),
+    [navigate],
+  );
 
-  // Load the user's rooms when the lobby opens or the account changes.
+  // Load owned, joined and open rooms when the lobby opens or the session changes.
   useEffect(() => {
-    if (!userId) return;
+    if (!canUseFirestore) {
+      setMyRooms([]);
+      setOpenRooms([]);
+      setRoomsLoading(false);
+      setRoomsError('');
+      return;
+    }
     loadRooms();
-  }, [loadRooms, userId]);
+  }, [canUseFirestore, loadRooms]);
 
-  // Handle /codelab?room=CODE links: create missing rooms, join open rooms,
-  // or open a prefilled join form when a password or invitation is needed.
+  // Handle /codelab?room=CODE links: join open rooms as a guest, create missing
+  // rooms for signed-in hosts, or prefill the join form when a password is needed.
   useEffect(() => {
-    if (!userId) return undefined;
     const search = location.search;
     const params = new URLSearchParams(search);
     if (!params.has('room')) {
@@ -1051,6 +1297,17 @@ export default function CodeLab() {
       return undefined;
     }
     if (urlSearchDoneRef.current === search) return undefined;
+
+    if (!canUseFirestore) {
+      urlSearchDoneRef.current = search;
+      showNotice(
+        'Live rooms are unavailable in an on-device guest session. Sign in and open the room link again to join.',
+        'info',
+      );
+      navigate('/codelab', { replace: true });
+      return undefined;
+    }
+    if (!uid) return undefined;
 
     let cancelled = false;
     urlSearchDoneRef.current = search;
@@ -1076,13 +1333,25 @@ export default function CodeLab() {
       } catch (error) {
         if (cancelled) return;
         console.warn('Could not look up room from link', error);
-        showNotice('Could not check that room link right now. Check your connection and try again.', 'error');
+        showNotice(
+          'Could not check that room link right now. Check your connection and try again.',
+          'error',
+        );
         cleanUrl();
         return;
       }
       if (cancelled || roomIdRef.current) return;
 
       if (!snapshot.exists()) {
+        if (!isFullAccount) {
+          prefillsJoinForm(
+            codeValue,
+            `No room uses the code ${codeValue} yet. Check the code, or sign in to host a room with it.`,
+          );
+          showNotice(`No room uses the code ${codeValue} yet.`, 'info');
+          cleanUrl();
+          return;
+        }
         try {
           await createRoom({
             name: `Room ${codeValue}`,
@@ -1105,31 +1374,8 @@ export default function CodeLab() {
         cleanUrl();
         return;
       }
-
-      const roomOwner = room.created_by === userId;
-      const needsAccessCheck = !roomOwner && (isRoomPrivate(room) || isPasswordProtected(room));
-      let isMember = roomOwner;
-      if (needsAccessCheck) {
-        try {
-          const memberSnap = await getDoc(doc(db, 'rooms', codeValue, 'members', userId));
-          isMember = memberSnap.exists();
-        } catch (error) {
-          console.warn('Could not check room membership from link', error);
-        }
-      }
-      if (cancelled || roomIdRef.current) return;
-
-      if (needsAccessCheck && !isMember) {
-        let hint;
-        if (isRoomPrivate(room)) {
-          hint = isPasswordProtected(room)
-            ? 'This room is private. Enter its password, or ask the owner to add you as a member.'
-            : 'This room is private. Ask the owner to add you as a member before joining.';
-        } else {
-          hint = 'This room needs a password to join.';
-        }
-        joinNonceRef.current += 1;
-        setJoinPrefill({ code: codeValue, nonce: joinNonceRef.current, hint });
+      if (isRoomBanned(room, uid)) {
+        showNotice('You were removed from that room by the host.', 'info');
         cleanUrl();
         return;
       }
@@ -1138,6 +1384,11 @@ export default function CodeLab() {
         await joinRoom(room, '');
       } catch (error) {
         if (cancelled) return;
+        if (error?.code === 'room/password-required') {
+          prefillsJoinForm(codeValue, 'This room needs a password. Enter it below to join.');
+          cleanUrl();
+          return;
+        }
         showNotice(error?.message || 'Could not join that room. Try again.', 'error');
         cleanUrl();
       }
@@ -1149,9 +1400,19 @@ export default function CodeLab() {
       cancelled = true;
       if (urlSearchDoneRef.current === search) urlSearchDoneRef.current = '';
     };
-  }, [createRoom, joinRoom, location.search, navigate, showNotice, userId]);
+  }, [
+    canUseFirestore,
+    createRoom,
+    isFullAccount,
+    joinRoom,
+    location.search,
+    navigate,
+    prefillsJoinForm,
+    showNotice,
+    uid,
+  ]);
 
-  // Live room data, chat, members, cursors and version history for the open room.
+  // Live room data, participants, chat, cursors and version history.
   useEffect(() => {
     if (!roomId) return undefined;
     let cancelled = false;
@@ -1165,8 +1426,12 @@ export default function CodeLab() {
           return;
         }
         const data = snapshot.data() || {};
+        if (isRoomBanned(data, uid)) {
+          exitRoom({ notice: 'You were removed from this room by the host.', tone: 'info' });
+          return;
+        }
         if (data.is_active === false) {
-          if (data.created_by === userId) exitRoom();
+          if (isRoomOwner(data, userRef.current)) exitRoom();
           else exitRoom({ notice: `Room ${roomId} has ended.`, tone: 'info' });
           return;
         }
@@ -1187,35 +1452,38 @@ export default function CodeLab() {
       (error) => {
         console.warn('Room listener failed', error);
         if (!cancelled && roomIdRef.current === roomId) {
-          showNotice('Live updates for this room were interrupted. Rejoin the room to continue.', 'error');
+          showNotice(
+            'Live updates for this room were interrupted. Rejoin the room to continue.',
+            'error',
+          );
         }
       },
     );
 
-    const unsubscribeMembers = onSnapshot(
-      collection(db, 'rooms', roomId, 'members'),
+    const unsubscribeParticipants = onSnapshot(
+      collection(db, 'rooms', roomId, 'participants'),
       (snapshot) => {
         if (cancelled || roomIdRef.current !== roomId) return;
-        const list = snapshot.docs
-          .map((memberDoc) => {
-            const data = memberDoc.data() || {};
-            return {
-              id: memberDoc.id,
-              email: data.email || memberDoc.id,
-              role: data.role || 'member',
-              joined_at: data.joined_at || '',
-            };
-          })
-          .sort((a, b) => a.email.localeCompare(b.email));
-        setMembers(list);
+        const list = snapshot.docs.map((participantDoc) => {
+          const data = participantDoc.data() || {};
+          return {
+            uid: data.uid || participantDoc.id,
+            displayName: data.displayName || 'Guest',
+            email: data.email || '',
+            isGuest: Boolean(data.isGuest),
+            role: data.role || 'participant',
+            joined_at: data.joined_at || '',
+          };
+        });
+        setParticipants(list);
 
-        const isRoomOwner = currentRoomRef.current?.created_by === userId;
-        const hasSelf = list.some((member) => member.email === userId || member.id === userId);
-        if (!hasSelf && !isRoomOwner && !leavingRef.current) {
-          exitRoom({ notice: 'You were removed from that room.', tone: 'info' });
+        const hasSelf = list.some((person) => person.uid === uid);
+        const ownerNow = isRoomOwner(currentRoomRef.current, userRef.current);
+        if (!hasSelf && !ownerNow && !leavingRef.current) {
+          exitRoom({ notice: 'You were removed from that room by the host.', tone: 'info' });
         }
       },
-      (error) => console.warn('Members listener failed', error),
+      (error) => console.warn('Participants listener failed', error),
     );
 
     const unsubscribeChat = onSnapshot(
@@ -1239,7 +1507,7 @@ export default function CodeLab() {
         const now = Date.now();
         const next = {};
         snapshot.forEach((cursorDoc) => {
-          if (cursorDoc.id === userId) return;
+          if (cursorDoc.id === uid) return;
           const data = cursorDoc.data() || {};
           if (typeof data.lastUpdated === 'number' && now - data.lastUpdated > CURSOR_STALE_MS) return;
           if (!data.position) return;
@@ -1255,11 +1523,11 @@ export default function CodeLab() {
       setCursors((prev) => {
         let changed = false;
         const next = {};
-        Object.entries(prev).forEach(([email, cursor]) => {
+        Object.entries(prev).forEach(([cursorUid, cursor]) => {
           if (typeof cursor.lastUpdated === 'number' && now - cursor.lastUpdated > CURSOR_STALE_MS) {
             changed = true;
           } else {
-            next[email] = cursor;
+            next[cursorUid] = cursor;
           }
         });
         return changed ? next : prev;
@@ -1284,25 +1552,28 @@ export default function CodeLab() {
       cancelled = true;
       clearInterval(cursorPruneInterval);
       unsubscribeRoom();
-      unsubscribeMembers();
+      unsubscribeParticipants();
       unsubscribeChat();
       unsubscribeCursors();
       unsubscribeVersions();
     };
-  }, [exitRoom, roomId, showNotice, userId]);
+  }, [exitRoom, roomId, showNotice, uid]);
 
-  // Owners get an automatic snapshot every five minutes while the code is non-empty.
+  // Hosts get an automatic snapshot every five minutes while the code is non-empty.
   useEffect(() => {
     if (!roomId || !isOwner) return undefined;
     const interval = setInterval(() => {
       const content = codeRef.current;
       if (!content.trim()) return;
-      writeVersionSnapshot(roomId, content, userId).catch((error) =>
-        console.warn('Auto version save failed', error),
-      );
+      writeVersionSnapshot(
+        roomId,
+        content,
+        uid,
+        sanitizeDisplayName(displayNameRef.current) || 'Host',
+      ).catch((error) => console.warn('Auto version save failed', error));
     }, AUTO_VERSION_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [isOwner, roomId, userId]);
+  }, [isOwner, roomId, uid]);
 
   // Flush pending edits and release timers when the page unmounts.
   useEffect(() => {
@@ -1318,8 +1589,8 @@ export default function CodeLab() {
         cursorTimerRef.current = null;
       }
       const pendingCursor = pendingCursorRef.current;
-      if (pendingCursor && openRoomId && userId && pendingCursor.roomId === openRoomId) {
-        setDoc(doc(db, 'rooms', openRoomId, 'cursors', userId), {
+      if (pendingCursor && openRoomId && uid && pendingCursor.roomId === openRoomId) {
+        setDoc(doc(db, 'rooms', openRoomId, 'cursors', uid), {
           position: pendingCursor.position,
           displayName: pendingCursor.displayName,
           lastUpdated: Date.now(),
@@ -1338,13 +1609,13 @@ export default function CodeLab() {
         runAbortRef.current.abort();
         runAbortRef.current = null;
       }
-      if (openRoomId && userId) {
-        deleteDoc(doc(db, 'rooms', openRoomId, 'cursors', userId)).catch(() => {});
+      if (openRoomId && uid) {
+        deleteDoc(doc(db, 'rooms', openRoomId, 'cursors', uid)).catch(() => {});
       }
     };
-  }, [userId]);
+  }, [uid]);
 
-  if (!userId) return null;
+  if (!uid) return null;
 
   const canRun = canRunCodeLabLanguage(currentRoom?.language);
 
@@ -1362,6 +1633,7 @@ export default function CodeLab() {
           <Header
             room={currentRoom}
             isOwner={isOwner}
+            isGuest={isGuest}
             copied={copied}
             onCopyCode={() => handleCopyCode(currentRoom.room_id)}
             onCopyLink={() => handleCopyLink(currentRoom.room_id)}
@@ -1369,7 +1641,8 @@ export default function CodeLab() {
             showChat={showChat}
             onToggleChat={() => setShowChat((value) => !value)}
             onOpenHistory={() => setShowVersionHistory(true)}
-            onOpenMembers={() => setShowManageMembers(true)}
+            onOpenPeople={() => setShowPeople(true)}
+            peopleCount={participants.length}
             onOpenSettings={() => setShowRoomSettings(true)}
           />
 
@@ -1392,26 +1665,42 @@ export default function CodeLab() {
             <aside className="flex min-w-0 flex-col gap-4">
               <AudioChat
                 roomId={currentRoom.room_id}
-                userId={userId}
+                userId={uid}
                 displayName={displayName}
                 isAdmin={isOwner}
               />
               {showChat && (
-                <Chat messages={chatMessages} currentEmail={userId} onSend={handleSendMessage} />
+                <Chat messages={chatMessages} currentUid={uid} onSend={handleSendMessage} />
               )}
             </aside>
           </div>
 
-          {showManageMembers && (
-            <ManageMembersModal
+          {showPeople && (
+            <Modal
               open
-              onClose={closeMembers}
-              members={members}
-              currentEmail={userId}
-              isOwner={isOwner}
-              onAddMember={addMember}
-              onRemoveMember={removeMember}
-            />
+              onClose={closePeople}
+              title="People"
+              description="Everyone in this room. The host can mute or remove people."
+              size="lg"
+              bodyClassName="p-0"
+            >
+              <PeopleList
+                participants={participants}
+                currentUid={uid}
+                isOwner={isOwner}
+                mutedUsers={currentRoom.mutedUsers || []}
+                bannedUsers={getBannedUsers(currentRoom)}
+                onMuteToggle={toggleParticipantMuted}
+                onMuteAll={muteAllParticipants}
+                onUnmuteAll={unmuteAllParticipants}
+                onRemove={removeParticipant}
+                onUnban={unbanUser}
+                onRenameSelf={renameSelf}
+                canEditName={isGuest && canUseFirestore}
+                currentName={displayName}
+                className="max-h-[70vh]"
+              />
+            </Modal>
           )}
 
           {showRoomSettings && isOwner && (
@@ -1444,23 +1733,27 @@ export default function CodeLab() {
               <span className="font-display text-[1.08em] font-normal italic">together</span>, live.
             </h1>
             <p className="mt-4 text-[15px] leading-relaxed text-muted">
-              Shared rooms with live editing, chat, audio, and built-in code runs.
+              Shared rooms with live editing, chat, audio and built-in code runs. Join with a room
+              code as a guest, or sign in to host and moderate your own room.
             </p>
           </header>
 
           <div className="mt-8 grid items-start gap-5 lg:grid-cols-2">
-            <CreateRoomForm onCreate={createRoom} />
+            <CreateRoomForm onCreate={createRoom} canCreate={isFullAccount} onSignIn={goToSignIn} />
             <JoinRoomForm
               key={joinPrefill?.nonce ?? 'join'}
               initialCode={joinPrefill?.code || ''}
               hint={joinPrefill?.hint || ''}
               onJoin={handleJoinByCode}
+              disabled={!canUseFirestore}
+              onSignIn={goToSignIn}
             />
           </div>
 
           <div className="mt-8">
             <ActiveRooms
-              rooms={rooms}
+              myRooms={myRooms}
+              openRooms={openRooms}
               loading={roomsLoading}
               error={roomsError}
               onRetry={loadRooms}
@@ -1468,7 +1761,8 @@ export default function CodeLab() {
               onCopyCode={handleCopyCode}
               onCopyLink={handleCopyLink}
               copied={copied}
-              currentEmail={userId}
+              currentUser={user}
+              canUseFirestore={canUseFirestore}
             />
           </div>
         </>

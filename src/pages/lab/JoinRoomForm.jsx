@@ -6,7 +6,13 @@ import { Label } from '../../components/ui/label';
 import { Button } from '../../components/ui/button';
 import { isCompleteCode, normalizeCode } from '../../lib/codes';
 
-export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
+export default function JoinRoomForm({
+  onJoin,
+  initialCode = '',
+  hint = '',
+  disabled = false,
+  onSignIn,
+}) {
   const codeId = useId();
   const passwordId = useId();
 
@@ -17,7 +23,7 @@ export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || disabled) return;
     if (!isCompleteCode(code)) {
       setError('Enter the six-character room code.');
       return;
@@ -41,10 +47,30 @@ export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
           <LogIn className="h-4 w-4 text-accent" aria-hidden="true" />
           Join a room
         </CardTitle>
-        <p className="text-[13px] text-muted">Have a room code? Jump into someone else&apos;s session.</p>
+        <p className="text-[13px] text-muted">
+          Have a room code? Jump in as a guest to edit, chat and talk.
+        </p>
       </CardHeader>
       <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          {disabled && (
+            <div className="rounded-lg border border-border bg-surface-2/60 px-3 py-2.5">
+              <p className="flex items-start gap-2 text-[12px] leading-relaxed text-muted">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span>
+                  Live rooms are unavailable in an on-device guest session. Sign in to join rooms
+                  from this browser.
+                </span>
+              </p>
+              {onSignIn && (
+                <Button type="button" variant="secondary" size="sm" className="mt-2.5" onClick={onSignIn}>
+                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sign in
+                </Button>
+              )}
+            </div>
+          )}
+
           {hint && (
             <p className="flex items-start gap-2 rounded-lg border border-border bg-surface-2/60 px-3 py-2 text-[12px] leading-relaxed text-muted">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
@@ -66,6 +92,7 @@ export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
               autoComplete="off"
               autoCapitalize="characters"
               spellCheck={false}
+              disabled={disabled}
               className="font-mono uppercase tracking-[0.3em] placeholder:tracking-[0.3em]"
             />
           </div>
@@ -80,6 +107,7 @@ export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
               placeholder="Only if the room has one"
               autoComplete="off"
               maxLength={128}
+              disabled={disabled}
             />
           </div>
 
@@ -93,7 +121,7 @@ export default function JoinRoomForm({ onJoin, initialCode = '', hint = '' }) {
             </p>
           )}
 
-          <Button type="submit" className="w-full" disabled={submitting || !isCompleteCode(code)}>
+          <Button type="submit" className="w-full" disabled={disabled || submitting || !isCompleteCode(code)}>
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
