@@ -182,6 +182,7 @@ export default function CodeLab() {
   const [cursors, setCursors] = useState({});
   const [versionHistory, setVersionHistory] = useState([]);
   const [sidebarTab, setSidebarTab] = useState('chat');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [unreadCount, setUnreadCount] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(() => readSoundEnabled());
   const [editingName, setEditingName] = useState(false);
@@ -197,6 +198,8 @@ export default function CodeLab() {
   const displayNameRef = useRef('');
   const loadRoomsRef = useRef(null);
   const sidebarRef = useRef(null);
+  const sidebarOpenRef = useRef(true);
+  const chatButtonRef = useRef(null);
   const sidebarTabRef = useRef('chat');
   const soundEnabledRef = useRef(soundEnabled);
   const participantBaselineRef = useRef(null);
@@ -228,6 +231,7 @@ export default function CodeLab() {
   participantsRef.current = participants;
   userRef.current = user;
   displayNameRef.current = displayName;
+  sidebarOpenRef.current = sidebarOpen;
   sidebarTabRef.current = sidebarTab;
   soundEnabledRef.current = soundEnabled;
 
@@ -288,15 +292,31 @@ export default function CodeLab() {
     if (tab === 'chat') setUnreadCount(0);
   }, []);
 
+  const closeSidebar = useCallback(() => {
+    sidebarOpenRef.current = false;
+    setSidebarOpen(false);
+    chatButtonRef.current?.focus({ preventScroll: true });
+  }, []);
+
   const openSidebarTab = useCallback(
     (tab) => {
+      const wasOpen = sidebarOpenRef.current;
+      sidebarOpenRef.current = true;
+      setSidebarOpen(true);
       selectSidebarTab(tab);
       if (
         typeof window !== 'undefined' &&
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(max-width: 1023px)').matches
       ) {
-        sidebarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const scrollToSidebar = () => {
+          sidebarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+        if (wasOpen) {
+          scrollToSidebar();
+        } else {
+          window.requestAnimationFrame(() => window.requestAnimationFrame(scrollToSidebar));
+        }
       }
     },
     [selectSidebarTab],
@@ -357,6 +377,8 @@ export default function CodeLab() {
       setIsExecuting(false);
       setSidebarTab('chat');
       sidebarTabRef.current = 'chat';
+      sidebarOpenRef.current = true;
+      setSidebarOpen(true);
       setUnreadCount(0);
       setEditingName(false);
       participantBaselineRef.current = null;
@@ -477,6 +499,8 @@ export default function CodeLab() {
       setIsExecuting(false);
       setSidebarTab('chat');
       sidebarTabRef.current = 'chat';
+      sidebarOpenRef.current = true;
+      setSidebarOpen(true);
       setUnreadCount(0);
       setEditingName(false);
       participantBaselineRef.current = null;
@@ -1613,7 +1637,7 @@ export default function CodeLab() {
         const incoming = fresh.filter((item) => item.sender !== uid);
         if (incoming.length === 0) return;
         if (soundEnabledRef.current) playSound('message');
-        if (sidebarTabRef.current !== 'chat') {
+        if (!sidebarOpenRef.current || sidebarTabRef.current !== 'chat') {
           setUnreadCount((count) => count + incoming.length);
         }
       },
@@ -1762,6 +1786,8 @@ export default function CodeLab() {
             onLeave={leaveRoom}
             activeTab={sidebarTab}
             onOpenSidebarTab={openSidebarTab}
+            sidebarOpen={sidebarOpen}
+            chatButtonRef={chatButtonRef}
             unreadCount={unreadCount}
             soundEnabled={soundEnabled}
             onToggleSound={toggleSound}
@@ -1770,7 +1796,12 @@ export default function CodeLab() {
             onOpenSettings={() => setShowRoomSettings(true)}
           />
 
-          <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
+          <div
+            className={cn(
+              'mt-5 grid grid-cols-1 gap-5',
+              sidebarOpen && 'lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start',
+            )}
+          >
             <div className="min-w-0">
               <CodeEditor
                 code={code}
@@ -1792,12 +1823,18 @@ export default function CodeLab() {
 
             <aside
               ref={sidebarRef}
-              className="flex h-[440px] min-h-0 min-w-0 scroll-mt-24 flex-col sm:h-[500px] lg:sticky lg:top-[4.5rem] lg:h-[calc(100vh_-_6.5rem)] lg:min-h-[520px] lg:max-h-[720px]"
+              className={cn(
+                'min-h-0 min-w-0 scroll-mt-24 flex-col',
+                sidebarOpen
+                  ? 'flex h-[440px] sm:h-[500px] lg:sticky lg:top-[4.5rem] lg:h-[calc(100vh_-_6.5rem)] lg:min-h-[520px] lg:max-h-[720px]'
+                  : 'hidden',
+              )}
             >
               <RoomSidebar
                 className="h-full"
                 activeTab={sidebarTab}
                 onTabChange={selectSidebarTab}
+                onClose={closeSidebar}
                 unreadCount={unreadCount}
                 peopleCount={participants.length}
                 chatProps={{
