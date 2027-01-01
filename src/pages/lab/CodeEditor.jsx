@@ -6,6 +6,8 @@ import {
   Copy,
   FileCode2,
   Loader2,
+  Maximize2,
+  Minimize2,
   Play,
   Terminal,
 } from 'lucide-react';
@@ -65,10 +67,14 @@ export default function CodeEditor({
   languageLabel = 'Plain text',
   copied = false,
   onCopyCode,
+  fullscreen = false,
+  onToggleFullscreen,
 }) {
   const textareaRef = useRef(null);
   const lineNumbersInnerRef = useRef(null);
   const cursorsInnerRef = useRef(null);
+  const fullscreenButtonRef = useRef(null);
+  const wasFullscreenRef = useRef(false);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [outputOpen, setOutputOpen] = useState(false);
 
@@ -80,6 +86,39 @@ export default function CodeEditor({
   useEffect(() => {
     if (isRunning || hasOutput) setOutputOpen(true);
   }, [isRunning, hasOutput, execution?.output, execution?.error]);
+
+  // Full screen mode locks page scrolling, exits on Escape and puts the caret
+  // straight into the editor. Leaving it returns focus to the toggle button.
+  useEffect(() => {
+    if (!fullscreen) {
+      if (wasFullscreenRef.current) {
+        wasFullscreenRef.current = false;
+        fullscreenButtonRef.current?.focus({ preventScroll: true });
+      }
+      return undefined;
+    }
+
+    wasFullscreenRef.current = true;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onToggleFullscreen?.();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    const frame = window.requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [fullscreen, onToggleFullscreen]);
 
   const reportCursor = (text, index) => {
     const safeIndex = Math.max(0, Math.min(index, text.length));
@@ -143,9 +182,17 @@ export default function CodeEditor({
     });
   }, [remoteCursors, lines, lineCount]);
 
+  const Surface = fullscreen ? 'div' : Card;
+
   return (
-    <Card className="overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/40 px-4 py-2">
+    <Surface
+      className={
+        fullscreen
+          ? 'fixed inset-0 z-[60] flex min-h-0 flex-col bg-surface text-text'
+          : 'overflow-hidden'
+      }
+    >
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/40 px-4 py-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 font-mono text-[12px] text-text">
             <FileCode2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
@@ -154,6 +201,9 @@ export default function CodeEditor({
           <SyncStatus syncState={syncState} />
         </div>
         <div className="flex items-center gap-1.5">
+          {fullscreen && (
+            <span className="hidden pr-1 text-[11px] text-subtle md:inline">Esc to exit</span>
+          )}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -165,6 +215,21 @@ export default function CodeEditor({
               <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
             ) : (
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </Button>
+          <Button
+            ref={fullscreenButtonRef}
+            variant={fullscreen ? 'secondary' : 'ghost'}
+            size="icon-sm"
+            onClick={onToggleFullscreen}
+            aria-label={fullscreen ? 'Exit full screen editor' : 'Expand editor to full screen'}
+            aria-pressed={fullscreen}
+            title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen editor'}
+          >
+            {fullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
           </Button>
           <Button
@@ -183,7 +248,14 @@ export default function CodeEditor({
         </div>
       </div>
 
-      <div className="flex h-[420px] overflow-hidden bg-bg sm:h-[500px] lg:h-[calc(100vh_-_21rem)] lg:min-h-[460px] lg:max-h-[760px]">
+      <div
+        className={cn(
+          'flex overflow-hidden bg-bg',
+          fullscreen
+            ? 'min-h-0 flex-1'
+            : 'h-[420px] sm:h-[500px] lg:h-[calc(100vh_-_21rem)] lg:min-h-[460px] lg:max-h-[760px]',
+        )}
+      >
         <div
           className="relative w-12 shrink-0 select-none overflow-hidden border-r border-border bg-surface-2/50"
           aria-hidden="true"
@@ -250,7 +322,7 @@ export default function CodeEditor({
         </div>
       </div>
 
-      <div className="border-t border-border">
+      <div className="shrink-0 border-t border-border">
         <div className="flex items-center justify-between gap-2 px-3 py-1.5">
           <button
             type="button"
@@ -289,7 +361,10 @@ export default function CodeEditor({
         {outputOpen && (
           <div
             id="code-output-panel"
-            className="max-h-56 overflow-auto border-t border-border bg-bg px-4 py-3"
+            className={cn(
+              'overflow-auto border-t border-border bg-bg px-4 py-3',
+              fullscreen ? 'max-h-[42vh]' : 'max-h-56',
+            )}
           >
             {isRunning ? (
               <div className="flex items-center gap-2 text-[13px] text-muted">
@@ -320,7 +395,7 @@ export default function CodeEditor({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-t border-border bg-surface-2/40 px-4 py-1.5 text-[11px] text-muted">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-surface-2/40 px-4 py-1.5 text-[11px] text-muted">
         <span>
           Ln {cursor.line}, Col {cursor.column}
         </span>
@@ -330,6 +405,6 @@ export default function CodeEditor({
           <span>{languageLabel}</span>
         </div>
       </div>
-    </Card>
+    </Surface>
   );
 }

@@ -79,6 +79,8 @@ export default function Header({
   onLeave,
   activeTab = 'chat',
   onOpenSidebarTab,
+  sidebarOpen = true,
+  chatButtonRef,
   unreadCount = 0,
   soundEnabled = true,
   onToggleSound,
@@ -132,7 +134,7 @@ export default function Header({
         <div className="flex flex-wrap items-center gap-1.5">
           <AvatarStack
             participants={participants}
-            active={activeTab === 'people'}
+            active={sidebarOpen && activeTab === 'people'}
             onClick={() => onOpenSidebarTab?.('people')}
           />
 
@@ -156,12 +158,13 @@ export default function Header({
           </Button>
 
           <Button
-            variant={activeTab === 'chat' ? 'secondary' : 'ghost'}
+            ref={chatButtonRef}
+            variant={sidebarOpen && activeTab === 'chat' ? 'secondary' : 'ghost'}
             size="icon-sm"
             className="relative"
             onClick={() => onOpenSidebarTab?.('chat')}
             aria-label={unreadCount > 0 ? `Open chat, ${unreadCount} unread` : 'Open chat'}
-            aria-pressed={activeTab === 'chat'}
+            aria-pressed={sidebarOpen && activeTab === 'chat'}
             title="Chat"
           >
             <MessageSquare className="h-4 w-4" aria-hidden="true" />
