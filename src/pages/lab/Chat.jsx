@@ -1,69 +1,129 @@
-import React from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Card, CardHeader, CardTitle, CardContent } from "../../components/ui/card";
-import { Input } from "../../components/ui/input";
-import { Button } from "../../components/ui/button";
-import { MessageSquare } from "lucide-react";
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, MessageSquare, Send } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import { Input } from '../../components/ui/input';
+import { Button } from '../../components/ui/button';
+import { toDate } from '../../lib/dates';
+import { cn } from '../../lib/utils';
 
-export default function Chat({
-  showChat,
-  chatMessages,
-  newMessage,
-  setNewMessage,
-  sendMessage,
-  user,
-  theme,
-  themeClasses
-}) {
+function formatMessageTime(value) {
+  const date = toDate(value);
+  if (!date) return '';
+  try {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+export default function Chat({ messages, currentEmail, onSend }) {
+  const [message, setMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const endRef = useRef(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' });
+  }, [messages.length]);
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    const text = message.trim();
+    if (!text || sending) return;
+
+    setSending(true);
+    setError('');
+    try {
+      await onSend(text);
+      setMessage('');
+    } catch (sendError) {
+      setError(sendError?.message || 'Could not send that message. Try again.');
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
-    <AnimatePresence>
-      {showChat && (
-        <motion.div
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: 20 }}
-          className="lg:col-span-1"
+    <Card>
+      <CardHeader className="flex-row items-center gap-2 space-y-0 p-4 pb-3 sm:p-4 sm:pb-3">
+        <MessageSquare className="h-4 w-4 text-accent" aria-hidden="true" />
+        <CardTitle className="text-sm">Chat</CardTitle>
+      </CardHeader>
+      <CardContent className="p-4 pt-0 sm:p-4 sm:pt-0">
+        <div
+          className="flex max-h-64 min-h-[140px] flex-col gap-2.5 overflow-y-auto pr-1"
+          role="log"
+          aria-live="polite"
+          aria-label="Room chat messages"
         >
-          <Card className={`backdrop-blur-md border-2 ${themeClasses.cardBg}`}>
-            <CardHeader>
-              <CardTitle className={`flex items-center space-x-2 ${themeClasses.cardTitle}`}>
-                <MessageSquare className={`w-5 h-5 ${themeClasses.cardIcon}`} />
-                <span>Chat</span>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-4 sm:p-6">
-              <div className="h-[300px] sm:h-[400px] overflow-y-auto mb-4 p-4 rounded-lg bg-gray-900/30">
-                {chatMessages.map((msg) => (
-                  <div key={msg.id} className={`mb-3 ${msg.sender === user.email ? 'text-right' : 'text-left'}`}>
-                    <div className={`inline-block p-2 rounded-lg text-sm ${msg.sender === user.email
-                        ? (theme === 'dark' ? 'bg-purple-500/20 text-purple-300' : 'bg-emerald-500/20 text-emerald-700')
-                        : (theme === 'dark' ? 'bg-gray-700/50 text-gray-300' : 'bg-gray-100 text-gray-700')
-                      }`}>
-                      <p className="text-xs font-medium">{msg.displayName}</p>
-                      <p>{msg.content}</p>
-                      <p className="text-xs opacity-70">{new Date(msg.timestamp).toLocaleTimeString()}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="space-y-2">
-                <Input
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  placeholder="Type a message..."
-                  className={`text-sm ${themeClasses.inputBg}`}
-                />
-                <Button
-                  onClick={sendMessage}
-                  className={`w-full px-4 py-2 text-sm ${themeClasses.primaryButton} text-white shadow-lg`}
+          {messages.length === 0 ? (
+            <p className="my-auto text-center text-[13px] text-muted">
+              No messages yet. Say hello.
+            </p>
+          ) : (
+            messages.map((item) => {
+              const own = item.sender === currentEmail;
+              return (
+                <div
+                  key={item.id}
+                  className={cn('flex flex-col gap-0.5', own ? 'items-end' : 'items-start')}
                 >
-                  Send
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
-      )}
-    </AnimatePresence>
+                  {!own && (
+                    <span className="px-1 text-[11px] text-muted">
+                      {item.displayName || item.sender}
+                    </span>
+                  )}
+                  <div
+                    className={cn(
+                      'max-w-[88%] whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-[13px] leading-relaxed',
+                      own
+                        ? 'rounded-br-sm bg-accent text-accent-fg'
+                        : 'rounded-bl-sm border border-border bg-surface-2 text-text',
+                    )}
+                  >
+                    {item.content}
+                  </div>
+                  <span className="px-1 text-[10px] text-subtle">
+                    {formatMessageTime(item.timestamp)}
+                  </span>
+                </div>
+              );
+            })
+          )}
+          <div ref={endRef} />
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-3 flex items-center gap-2">
+          <Input
+            value={message}
+            onChange={(event) => {
+              setMessage(event.target.value);
+              if (error) setError('');
+            }}
+            placeholder="Write a message"
+            aria-label="Message"
+            maxLength={1000}
+            disabled={sending}
+            className="h-9"
+          />
+          <Button
+            type="submit"
+            size="icon"
+            disabled={sending || !message.trim()}
+            aria-label="Send message"
+            className="shrink-0"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </form>
+
+        {error && (
+          <p role="alert" className="mt-2 flex items-start gap-1.5 text-[12px] text-danger">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {error}
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
