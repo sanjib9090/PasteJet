@@ -183,6 +183,7 @@ export default function CodeLab() {
   const [versionHistory, setVersionHistory] = useState([]);
   const [sidebarTab, setSidebarTab] = useState('chat');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [editorFullscreen, setEditorFullscreen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(() => readSoundEnabled());
   const [editingName, setEditingName] = useState(false);
@@ -322,6 +323,10 @@ export default function CodeLab() {
     [selectSidebarTab],
   );
 
+  const toggleEditorFullscreen = useCallback(() => {
+    setEditorFullscreen((value) => !value);
+  }, []);
+
   const clearSyncTimers = useCallback(() => {
     clearTimeout(pendingTimerRef.current);
     pendingTimerRef.current = null;
@@ -379,6 +384,7 @@ export default function CodeLab() {
       sidebarTabRef.current = 'chat';
       sidebarOpenRef.current = true;
       setSidebarOpen(true);
+      setEditorFullscreen(false);
       setUnreadCount(0);
       setEditingName(false);
       participantBaselineRef.current = null;
@@ -501,6 +507,7 @@ export default function CodeLab() {
       sidebarTabRef.current = 'chat';
       sidebarOpenRef.current = true;
       setSidebarOpen(true);
+      setEditorFullscreen(false);
       setUnreadCount(0);
       setEditingName(false);
       participantBaselineRef.current = null;
@@ -1818,6 +1825,8 @@ export default function CodeLab() {
                 languageLabel={getCodeLabLanguageLabel(currentRoom.language)}
                 copied={copied === 'editor'}
                 onCopyCode={handleCopyEditorCode}
+                fullscreen={editorFullscreen}
+                onToggleFullscreen={toggleEditorFullscreen}
               />
             </div>
 
