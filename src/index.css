@@ -1,3 +1,158 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  :root,
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --bg: 10 11 13;
+    --surface: 17 19 23;
+    --surface-2: 22 25 30;
+    --surface-3: 29 33 40;
+    --border: 35 40 48;
+    --border-strong: 52 59 71;
+    --text: 242 244 247;
+    --muted: 154 163 178;
+    --subtle: 107 115 130;
+    --accent: 255 107 61;
+    --accent-fg: 12 10 9;
+    --accent-soft: 43 25 19;
+    --success: 61 214 140;
+    --warning: 245 184 77;
+    --danger: 255 92 92;
+  }
+
+  [data-theme='light'] {
+    color-scheme: light;
+    --bg: 247 246 242;
+    --surface: 255 255 255;
+    --surface-2: 241 239 233;
+    --surface-3: 233 230 222;
+    --border: 225 222 213;
+    --border-strong: 201 197 185;
+    --text: 23 24 26;
+    --muted: 86 94 106;
+    --subtle: 128 135 146;
+    --accent: 214 66 20;
+    --accent-fg: 255 255 255;
+    --accent-soft: 252 234 227;
+    --success: 21 128 80;
+    --warning: 161 98 7;
+    --danger: 217 45 45;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-bg font-sans text-text antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: rgb(var(--accent));
+    color: rgb(var(--accent-fg));
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    letter-spacing: -0.02em;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font: inherit;
+  }
+
+  @media (min-width: 768px) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgb(var(--border-strong));
+      border: 3px solid rgb(var(--bg));
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .bg-grid {
+    background-image: linear-gradient(to right, rgb(var(--border) / 0.5) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(var(--border) / 0.5) 1px, transparent 1px);
+    background-size: 64px 64px;
+  }
+
+  .bg-dots {
+    background-image: radial-gradient(rgb(var(--border-strong) / 0.6) 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+
+  .mask-fade-b {
+    -webkit-mask-image: linear-gradient(to bottom, black 35%, transparent 100%);
+    mask-image: linear-gradient(to bottom, black 35%, transparent 100%);
+  }
+
+  .scrollbar-none {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
+  .animate-modal-in {
+    animation: pj-modal-in 160ms ease-out;
+  }
+
+  .animate-fade-up {
+    animation: pj-fade-up 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes pj-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pj-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
