@@ -1,10 +1,12 @@
 import {
   GithubAuthProvider,
   GoogleAuthProvider,
+  OAuthProvider,
   getRedirectResult,
   linkWithPopup,
   linkWithRedirect,
   signInAnonymously,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -30,10 +32,67 @@ const LOCAL_GUEST_KEY = 'pastejet.guest.v1';
 /** Errors where linking a guest to an existing account should fall back to a normal sign-in. */
 const LINK_RECOVERY_CODES = new Set(['auth/credential-already-in-use', 'auth/email-already-in-use']);
 
+/** Remembers which provider started a redirect so the return leg can recover. */
+const REDIRECT_PROVIDER_KEY = 'pastejet.auth.redirectProvider.v1';
+
 function makeAuthError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+function rememberRedirectProvider(providerId) {
+  try {
+    if (providerId) sessionStorage.setItem(REDIRECT_PROVIDER_KEY, providerId);
+    else sessionStorage.removeItem(REDIRECT_PROVIDER_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function readRedirectProvider() {
+  try {
+    return sessionStorage.getItem(REDIRECT_PROVIDER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A failed guest link still carries the provider credential in the error.
+ * Pull it out so the person can be signed into the existing account without
+ * being sent through the provider a second time.
+ */
+function credentialFromLinkError(error, expectedProviderId) {
+  if (!error) return null;
+  const tokenResponse = error.customData?._tokenResponse;
+  const providerId = tokenResponse?.providerId || expectedProviderId;
+  try {
+    if (providerId === GoogleAuthProvider.PROVIDER_ID) {
+      return GoogleAuthProvider.credentialFromError(error) || null;
+    }
+    if (providerId === GithubAuthProvider.PROVIDER_ID) {
+      return GithubAuthProvider.credentialFromError(error) || null;
+    }
+    if (providerId) {
+      return OAuthProvider.credentialFromError(error) || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function redirectWithProvider(redirectFn, providerId) {
+  return async () => {
+    rememberRedirectProvider(providerId);
+    try {
+      await redirectFn();
+    } catch (error) {
+      rememberRedirectProvider(null);
+      throw error;
+    }
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -108,6 +167,8 @@ async function popupOrRedirect(popupFn, redirectFn) {
  * Signs in with Google or GitHub.
  * - When the current user is a Firebase guest, the account is linked to the
  *   guest instead of replacing it, so pastes created as a guest stay owned.
+ * - If the provider account already belongs to a PasteJet user, the credential
+ *   from the failed link signs into that account without a second prompt.
  * - Falls back to a full-page redirect if the popup is blocked.
  */
 export async function signInWithProvider(providerId) {
@@ -121,7 +182,7 @@ export async function signInWithProvider(providerId) {
     try {
       const result = await popupOrRedirect(
         () => linkWithPopup(current, provider),
-        () => linkWithRedirect(current, provider),
+        redirectWithProvider(() => linkWithRedirect(current, provider), provider.providerId),
       );
       if (result.user) clearLocalGuest();
       return { ...result, upgraded: Boolean(result.user) };
@@ -130,24 +191,63 @@ export async function signInWithProvider(providerId) {
         return { user: current, redirecting: false, upgraded: false };
       }
       if (!LINK_RECOVERY_CODES.has(error?.code)) throw error;
-      // The provider account already belongs to a PasteJet user: sign into it.
+
+      // The provider account already belongs to a PasteJet user. Use the
+      // credential captured by the failed link to sign into that account.
+      const credential = credentialFromLinkError(error, provider.providerId);
+      if (credential) {
+        const result = await signInWithCredential(auth, credential);
+        clearLocalGuest();
+        return { user: result.user, redirecting: false, upgraded: false };
+      }
+      // No reusable credential was returned, so try a regular sign-in.
     }
   }
 
   const result = await popupOrRedirect(
     () => signInWithPopup(auth, provider),
-    () => signInWithRedirect(auth, provider),
+    redirectWithProvider(() => signInWithRedirect(auth, provider), provider.providerId),
   );
   if (result.user) clearLocalGuest();
   return { ...result, upgraded: false };
 }
 
-/** Completes a pending redirect sign-in (called once when the app boots). */
-export async function completeRedirectSignIn() {
-  if (!auth) return null;
-  const result = await getRedirectResult(auth);
-  if (result?.user) clearLocalGuest();
-  return result?.user ?? null;
+async function finishRedirectSignIn(authInstance) {
+  const rememberedProviderId = readRedirectProvider();
+  try {
+    let result;
+    try {
+      result = await getRedirectResult(authInstance);
+    } catch (error) {
+      if (!LINK_RECOVERY_CODES.has(error?.code)) throw error;
+      const credential = credentialFromLinkError(error, rememberedProviderId);
+      if (!credential) throw error;
+      // A redirect link failed because the account already exists. Finish the
+      // sign-in with the credential from the redirect instead of sending the
+      // person back to the login page.
+      result = await signInWithCredential(authInstance, credential);
+    }
+    if (result?.user) clearLocalGuest();
+    return result?.user ?? null;
+  } finally {
+    rememberRedirectProvider(null);
+  }
+}
+
+let redirectSignInPromise = null;
+let redirectSignInAuth = null;
+
+/**
+ * Completes a pending redirect sign-in. The result is cached per auth instance
+ * so repeated boot effects (for example React StrictMode) do not consume the
+ * redirect twice.
+ */
+export function completeRedirectSignIn() {
+  if (!auth) return Promise.resolve(null);
+  if (redirectSignInPromise && redirectSignInAuth === auth) return redirectSignInPromise;
+  redirectSignInAuth = auth;
+  redirectSignInPromise = finishRedirectSignIn(auth);
+  return redirectSignInPromise;
 }
 
 /**
