@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Check, Github, Minus, UserRound } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Github, LogIn } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getAuthErrorMessage } from '../lib/auth';
 import { Button } from './ui/button';
@@ -45,13 +45,18 @@ function safeRedirect(target, fallback = '/dashboard') {
   return target;
 }
 
+const BENEFITS = [
+  'Keep your pastes on every device',
+  'Open private CodeLab rooms',
+  'Pick up any paste from your dashboard',
+];
+
 export default function Login() {
   const {
     user,
     firebaseUser,
     isLocalGuest,
     signIn,
-    continueAsGuest,
     redirectError,
     clearRedirectError,
     authError,
@@ -65,10 +70,18 @@ export default function Login() {
   const nextParam = new URLSearchParams(location.search).get('next');
   const requestedFrom = location.state?.from || nextParam;
   const redirectTo = safeRedirect(requestedFrom);
-  // Guests land on the composer; full accounts land on the dashboard.
-  const guestRedirectTo = requestedFrom ? redirectTo : '/';
 
-  // A full account is already signed in (guests may still visit this page to upgrade).
+  // Skip destinations should never bounce back to a page that requires an
+  // account, such as the CodeLab room gate.
+  const skipTo =
+    requestedFrom && typeof requestedFrom === 'string' && requestedFrom.startsWith('/')
+      ? redirectTo.startsWith('/codelab')
+        ? '/'
+        : redirectTo
+      : '/';
+
+  // A full account is already signed in. Guests may still visit this page to
+  // upgrade their session.
   const fullySignedIn = Boolean(firebaseUser && !firebaseUser.isAnonymous);
   if (fullySignedIn) {
     return <Navigate to={redirectTo} replace />;
@@ -86,25 +99,10 @@ export default function Login() {
       if (!result.redirecting) {
         navigate(redirectTo, { replace: true });
       }
-      // When redirecting, the browser is leaving — keep the busy state visible.
+      // When redirecting, the page is leaving, so keep the busy state visible.
     } catch (err) {
       console.warn('Sign-in failed:', err?.code || err);
       setError(getAuthErrorMessage(err));
-      setBusy(null);
-    }
-  };
-
-  const handleGuest = async () => {
-    if (busy) return;
-    setBusy('guest');
-    setError(null);
-    clearRedirectError();
-    try {
-      await continueAsGuest();
-      navigate(guestRedirectTo, { replace: true });
-    } catch (err) {
-      console.warn('Guest sign-in failed:', err?.code || err);
-      setError(getAuthErrorMessage(err, 'Could not start a guest session. Please try again.'));
       setBusy(null);
     }
   };
@@ -113,14 +111,15 @@ export default function Login() {
     <div className="relative flex min-h-[calc(100vh-3.5rem)] items-center justify-center overflow-hidden px-4 py-12 sm:py-16">
       <div aria-hidden="true" className="bg-grid mask-fade-b pointer-events-none absolute inset-0 opacity-60" />
 
-      <div className="relative w-full max-w-[400px] animate-fade-up">
+      <div className="relative w-full max-w-[420px] animate-fade-up">
         <div className="mb-7 text-center">
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.22em] text-accent">Accounts</p>
+          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.22em] text-accent">Optional account</p>
           <h1 className="mt-2 text-[30px] font-semibold leading-tight tracking-tight text-text sm:text-[34px]">
             Sign in to <span className="font-display text-[1.08em] font-normal italic">PasteJet</span>
           </h1>
-          <p className="mt-2 text-sm leading-relaxed text-muted">
-            Keep your pastes, clipboard and rooms with you across devices.
+          <p className="mx-auto mt-2.5 max-w-sm text-sm leading-relaxed text-muted">
+            PasteJet works without an account. Sign in when you want your work on every device and access to
+            private rooms.
           </p>
         </div>
 
@@ -128,8 +127,8 @@ export default function Login() {
           {user && (
             <div className="mb-5 rounded-lg border border-accent/25 bg-accent-soft px-3.5 py-3 text-[13px] leading-relaxed text-text">
               {isLocalGuest
-                ? 'You are browsing as a local guest on this device. Sign in to save your work to an account.'
-                : 'You are signed in as a guest. Sign in below to turn this guest session into a permanent account — your guest pastes stay yours.'}
+                ? 'You are in a temporary session on this device. Sign in to start saving your work to an account.'
+                : 'You are using PasteJet without an account. Sign in below and anything you have made here stays linked to you.'}
             </div>
           )}
 
@@ -167,41 +166,27 @@ export default function Login() {
             </Button>
           </div>
 
-          {!user && (
-            <>
-              <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.16em] text-subtle">
-                <span className="h-px flex-1 bg-border" aria-hidden="true" />
-                or
-                <span className="h-px flex-1 bg-border" aria-hidden="true" />
-              </div>
+          <div className="my-5 flex items-center gap-3 text-[11px] font-medium uppercase tracking-[0.16em] text-subtle">
+            <span className="h-px flex-1 bg-border" aria-hidden="true" />
+            or
+            <span className="h-px flex-1 bg-border" aria-hidden="true" />
+          </div>
 
-              <Button
-                variant="outline"
-                size="lg"
-                className="w-full"
-                onClick={handleGuest}
-                disabled={Boolean(busy)}
-              >
-                {busy === 'guest' ? <Spinner /> : <UserRound className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                {busy === 'guest' ? 'Starting guest session…' : 'Continue as guest'}
-              </Button>
+          <Link
+            to={skipTo}
+            className="inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-transparent px-5 text-[15px] font-medium text-text transition-colors hover:border-border-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+          >
+            Continue without an account
+          </Link>
 
-              <ul className="mt-4 space-y-1.5 text-[12.5px] leading-snug text-muted">
-                <li className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
-                  Create public, unlisted and private pastes
-                </li>
-                <li className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
-                  Send and receive clipboard text with a code
-                </li>
-                <li className="flex items-start gap-2">
-                  <Minus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden="true" />
-                  CodeLab rooms need a Google or GitHub account
-                </li>
-              </ul>
-            </>
-          )}
+          <ul className="mt-5 space-y-2 border-t border-border pt-4">
+            {BENEFITS.map((benefit) => (
+              <li key={benefit} className="flex items-start gap-2 text-[12.5px] leading-snug text-muted">
+                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
+                {benefit}
+              </li>
+            ))}
+          </ul>
         </Card>
 
         <div className="mt-6 text-center">
@@ -213,6 +198,11 @@ export default function Login() {
             Back to PasteJet
           </Link>
         </div>
+
+        <p className="mt-4 flex items-center justify-center gap-1.5 text-center text-[12px] text-subtle">
+          <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Sign in is optional. Pasting never requires an account.
+        </p>
       </div>
     </div>
   );

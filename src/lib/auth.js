@@ -65,7 +65,7 @@ function createLocalGuest() {
   try {
     localStorage.setItem(LOCAL_GUEST_KEY, JSON.stringify(guest));
   } catch {
-    /* storage unavailable — the session still works until reload */
+    /* storage unavailable: the session still works until reload */
   }
   return guest;
 }
@@ -112,7 +112,7 @@ export async function signInWithProvider(providerId) {
         return { user: current, redirecting: false, upgraded: false };
       }
       if (!LINK_RECOVERY_CODES.has(error?.code)) throw error;
-      // The provider account already belongs to a PasteJet user — sign into it.
+      // The provider account already belongs to a PasteJet user: sign into it.
     }
   }
 

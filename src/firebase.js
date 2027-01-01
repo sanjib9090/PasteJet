@@ -57,7 +57,7 @@ if (isFirebaseConfigured) {
         if (supported) analytics = getAnalytics(app);
       })
       .catch(() => {
-        /* analytics unavailable — ignore */
+        /* analytics unavailable: ignore */
       });
   }
 } else if (import.meta.env.DEV) {

@@ -19,10 +19,14 @@ const AUTH_TIMEOUT_MS = 8000;
 /**
  * Single source of truth for auth state.
  *
+ * PasteJet works without an account. On first load a silent guest session is
+ * started (Firebase anonymous auth, or an on-device local guest when anonymous
+ * auth is unavailable) so pasting, options and the dashboard work straight
+ * away. Signing in with Google or GitHub upgrades that guest so the work
+ * created before signing in stays owned by the account.
+ *
  * `user` resolves to the Firebase user when there is one, otherwise to the
- * on-device local guest (only created when Firebase anonymous auth is
- * unavailable). Pages should read `user`/`isGuest` from here instead of
- * touching `auth.currentUser` directly.
+ * local guest. `isFullAccount` is true only for a real signed-in account.
  */
 export function AuthProvider({ children }) {
   const [firebaseUser, setFirebaseUser] = useState(null);
@@ -34,23 +38,83 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!auth) {
-      setInitializing(false);
-      return undefined;
+      let cancelled = false;
+      signInAsGuest()
+        .then((result) => {
+          if (cancelled) return;
+          if (result.mode === 'local') setLocalGuest(result.user);
+          setInitializing(false);
+        })
+        .catch(() => {
+          if (!cancelled) setInitializing(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
     let cancelled = false;
     let authSettled = false;
     let redirectSettled = false;
+    let guestSettled = false;
+    let booted = false;
+    let timedOut = false;
+    let startedGuest = false;
+    let currentFirebaseUser = auth.currentUser ?? null;
 
     const finishIfReady = () => {
-      if (!cancelled && authSettled && redirectSettled) setInitializing(false);
+      if (cancelled || booted) return;
+      if (authSettled && redirectSettled && guestSettled) {
+        booted = true;
+        setInitializing(false);
+      }
+    };
+
+    const maybeStartGuest = () => {
+      if (cancelled || booted || timedOut || startedGuest) return;
+      if (!authSettled || !redirectSettled) return;
+
+      if (currentFirebaseUser) {
+        guestSettled = true;
+        finishIfReady();
+        return;
+      }
+
+      // An on-device guest from an earlier visit is reused instead of
+      // creating a new identity on every load.
+      const existingGuest = readLocalGuest();
+      if (existingGuest) {
+        setLocalGuest(existingGuest);
+        guestSettled = true;
+        finishIfReady();
+        return;
+      }
+
+      startedGuest = true;
+      signInAsGuest()
+        .then((result) => {
+          if (cancelled) return;
+          if (result.mode === 'local') {
+            setLocalGuest(result.user);
+          } else {
+            currentFirebaseUser = result.user;
+            setLocalGuest(null);
+            setFirebaseUser(result.user);
+          }
+        })
+        .catch((error) => {
+          if (!cancelled) console.warn('Could not start a guest session:', error?.code || error);
+        })
+        .finally(() => {
+          guestSettled = true;
+          finishIfReady();
+        });
     };
 
     const timeout = setTimeout(() => {
-      if (cancelled) return;
-      if (!authSettled) {
-        setAuthError('Checking your session is taking longer than expected. Reload the page if this persists.');
-      }
+      if (cancelled || booted) return;
+      timedOut = true;
+      setAuthError('Checking your session is taking longer than expected. Reload the page if this persists.');
       setInitializing(false);
     }, AUTH_TIMEOUT_MS);
 
@@ -60,6 +124,7 @@ export function AuthProvider({ children }) {
         if (cancelled || !user) return;
         clearLocalGuest();
         setLocalGuest(null);
+        currentFirebaseUser = user;
         setFirebaseUser(user);
       })
       .catch((error) => {
@@ -67,7 +132,12 @@ export function AuthProvider({ children }) {
       })
       .finally(() => {
         redirectSettled = true;
-        finishIfReady();
+        if (currentFirebaseUser) {
+          guestSettled = true;
+          finishIfReady();
+        } else {
+          maybeStartGuest();
+        }
       });
 
     const unsubscribe = onAuthStateChanged(
@@ -75,19 +145,26 @@ export function AuthProvider({ children }) {
       (user) => {
         if (cancelled) return;
         authSettled = true;
+        currentFirebaseUser = user;
         setFirebaseUser(user);
         setAuthError(null);
         if (user && !user.isAnonymous) {
-          // A real account is signed in — any on-device guest is no longer relevant.
+          // A real account is signed in, so any on-device guest is obsolete.
           clearLocalGuest();
           setLocalGuest(null);
         }
-        finishIfReady();
+        if (user) {
+          guestSettled = true;
+          finishIfReady();
+        } else if (!booted) {
+          maybeStartGuest();
+        }
       },
       (error) => {
         if (cancelled) return;
         authSettled = true;
         redirectSettled = true;
+        guestSettled = true;
         console.error('Auth state error:', error);
         setAuthError('We could not verify your session. Reload the page to try again.');
         finishIfReady();
@@ -111,6 +188,7 @@ export function AuthProvider({ children }) {
     return result;
   }, []);
 
+  /** Only used by the non-Firebase fallback path; kept for API compatibility. */
   const continueAsGuest = useCallback(async () => {
     const result = await signInAsGuest();
     if (result.mode === 'local') {
@@ -127,6 +205,19 @@ export function AuthProvider({ children }) {
     setLocalGuest(null);
     setFirebaseUser(null);
     await signOutEverywhere();
+    // Signing out returns to the default no-account experience, so a fresh
+    // guest session starts straight away.
+    try {
+      const result = await signInAsGuest();
+      if (result.mode === 'local') {
+        setLocalGuest(result.user);
+      } else {
+        setLocalGuest(null);
+        setFirebaseUser(result.user);
+      }
+    } catch (error) {
+      console.warn('Could not start a guest session after sign out:', error?.code || error);
+    }
   }, []);
 
   const clearRedirectError = useCallback(() => setRedirectError(null), []);

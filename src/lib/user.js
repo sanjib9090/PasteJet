@@ -45,7 +45,7 @@ export function getAuthProviderLabel(user) {
 /**
  * A stable, email-like key for collections that are keyed by the user's email
  * (CodeLab uses `request.auth.token.email` in security rules, which is null for
- * anonymous users — full accounts always have an email).
+ * anonymous users, while full accounts always have an email).
  */
 export function getUserKey(user) {
   return user?.email || user?.uid || '';

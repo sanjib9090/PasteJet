@@ -13,9 +13,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { Wordmark } from './Logo';
 import { Button } from './ui/button';
-import { Badge } from './ui/badge';
 import { applyTheme, getInitialTheme } from '../lib/theme';
-import { getUserDisplayName, getUserInitial, isGuestUser } from '../lib/user';
+import { getUserDisplayName, getUserInitial } from '../lib/user';
 
 const NAV_ITEMS = [
   { name: 'Paste', path: '/', icon: Code2, end: true },
@@ -25,7 +24,7 @@ const NAV_ITEMS = [
 ];
 
 export default function Layout({ children }) {
-  const { user, signOut } = useAuth();
+  const { user, isFullAccount, signOut } = useAuth();
   const [theme, setTheme] = useState(() => getInitialTheme());
   const location = useLocation();
   const navigate = useNavigate();
@@ -58,7 +57,6 @@ export default function Layout({ children }) {
   };
 
   const displayName = getUserDisplayName(user);
-  const guest = isGuestUser(user);
   const loginTarget = `${location.pathname}${location.search}`;
 
   return (
@@ -101,7 +99,7 @@ export default function Layout({ children }) {
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
 
-            {user ? (
+            {isFullAccount ? (
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <Link
                   to="/dashboard"
@@ -117,19 +115,18 @@ export default function Layout({ children }) {
                   <span className="hidden max-w-[140px] truncate text-[13px] font-medium text-text sm:inline">
                     {displayName}
                   </span>
-                  {guest && (
-                    <Badge variant="secondary" className="hidden sm:inline-flex">
-                      Guest
-                    </Badge>
-                  )}
                 </Link>
                 <Button variant="ghost" size="icon" onClick={handleSignOut} aria-label="Sign out" title="Sign out">
                   <LogOut className="h-4 w-4" />
                 </Button>
               </div>
-            ) : (
-              <Button size="sm" onClick={() => navigate('/login', { state: { from: loginTarget } })}>
-                <LogIn className="h-4 w-4" aria-hidden="true" />
+            ) : location.pathname === '/login' ? null : (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => navigate('/login', { state: { from: loginTarget } })}
+              >
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                 Sign in
               </Button>
             )}

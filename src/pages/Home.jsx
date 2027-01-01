@@ -34,6 +34,7 @@ import { db } from '../firebase';
 import { addDoc, collection, getDocs, query, serverTimestamp, Timestamp, where } from 'firebase/firestore';
 import { hashPassword } from '../lib/passwords';
 import { LANGUAGES, detectLanguageFromFilename } from '../lib/languages';
+import { copyToClipboard } from '../lib/clipboard';
 import { cn } from '../lib/utils';
 
 /** Firestore documents are capped at 1 MiB; keep a safety margin for metadata. */
@@ -111,10 +112,10 @@ const FEATURES = [
 ];
 
 export default function Home() {
-  const { user, isLocalGuest } = useAuth();
+  const { user, isLocalGuest, isFullAccount } = useAuth();
   const navigate = useNavigate();
 
-  /** Firebase accounts (including anonymous guests) unlock all paste options. */
+  /** Firebase sessions (including the silent guest session) unlock all paste options. */
   const canUseAdvanced = Boolean(user) && !isLocalGuest;
 
   const [form, setForm] = useState(INITIAL_FORM);
@@ -149,7 +150,14 @@ export default function Home() {
   const handleSessionSubmit = (event) => {
     event.preventDefault();
     if (sessionCode.length !== 6) return;
-    navigate(`/codelab?room=${sessionCode}`);
+    const target = `/codelab?room=${sessionCode}`;
+    if (isFullAccount) {
+      navigate(target);
+    } else {
+      // Rooms are private and need an account. Sign in first, then land
+      // directly in the room with this code.
+      navigate('/login', { state: { from: target } });
+    }
   };
 
   const handleSessionCodeChange = (event) => {
@@ -204,7 +212,7 @@ export default function Home() {
 
     const customUrl = canUseAdvanced ? form.custom_url.trim() : '';
     if (customUrl && !/^[a-zA-Z0-9_-]{2,60}$/.test(customUrl)) {
-      setError('Custom links can use 2–60 letters, numbers, hyphens or underscores.');
+      setError('Custom links can use 2 to 60 letters, numbers, hyphens or underscores.');
       return;
     }
 
@@ -268,11 +276,11 @@ export default function Home() {
   const copyLink = async () => {
     if (!pasteUrl) return;
     try {
-      await navigator.clipboard.writeText(pasteUrl);
+      await copyToClipboard(pasteUrl);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      setError('Could not copy automatically — select the link and copy it.');
+      setError('Could not copy automatically. Select the link and copy it.');
     }
   };
 
@@ -287,7 +295,7 @@ export default function Home() {
               Collaborate, <span className="font-display text-[1.08em] font-normal italic">Create</span> and Share
             </h1>
             <p className="mx-auto mt-5 max-w-2xl text-balance text-[15px] leading-relaxed text-muted sm:text-[17px]">
-              An online platform for real-time code editing, file sharing and clipboard sync — designed for seamless collaboration.
+              Real-time code editing, file sharing and clipboard sync in one simple workspace.
             </p>
 
             <div className="mx-auto mt-8 w-full max-w-md text-left sm:mt-9">
@@ -329,7 +337,9 @@ export default function Home() {
                 </Button>
               </form>
               <p className="mt-2.5 text-center text-[12.5px] leading-relaxed text-subtle">
-                Opens a live CodeLab room with this code. Share it with anyone to edit together.
+                {isFullAccount
+                  ? 'Opens a live CodeLab room with this code. Share it with anyone to edit together.'
+                  : 'CodeLab rooms are private. You will sign in once, then the room opens with this code.'}
               </p>
             </div>
           </div>
@@ -387,7 +397,8 @@ export default function Home() {
           <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/10 px-3.5 py-3 text-[13px] leading-relaxed text-text">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
             <span>
-              You are browsing as a local guest. Pastes you create here are public and will not appear in a dashboard.{' '}
+              This is a limited session on this device. Pastes you create here are public and will not appear in a
+              dashboard.{' '}
               <Link to="/login" className="font-medium text-accent underline underline-offset-4">
                 Sign in
               </Link>{' '}
@@ -618,8 +629,8 @@ export default function Home() {
                     <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-subtle" aria-hidden="true" />
                     <span>
                       {isLocalGuest
-                        ? 'Local guest sessions can only create public pastes. '
-                        : 'Unlisted links, expiry and custom links are available to signed-in people. '}
+                        ? 'Limited sessions can only create public pastes. '
+                        : 'Unlisted links, expiry and custom links need a live session. '}
                       <Link
                         to="/login"
                         state={{ from: '/' }}
@@ -627,7 +638,7 @@ export default function Home() {
                       >
                         Sign in
                       </Link>{' '}
-                      or continue as a guest to unlock them.
+                      or reload the page to unlock them.
                     </span>
                   </p>
                 )}
@@ -640,7 +651,7 @@ export default function Home() {
           <p className="mt-3 text-center text-[12.5px] text-subtle">
             {canUseAdvanced
               ? 'Add a password, expiry or custom link from Options.'
-              : 'Pasting without an account creates a public paste. Open Options to see what needs a sign-in.'}
+              : 'Pasting without a live session creates a public paste. Sign in to unlock more options.'}
           </p>
         )}
       </section>
@@ -678,7 +689,7 @@ export default function Home() {
         <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-[12.5px] text-subtle sm:flex-row sm:px-6">
           <div className="flex items-center gap-2">
             <LogoMark className="h-5 w-5" />
-            <span>PasteJet — paste, share and collaborate.</span>
+            <span>Paste, share and collaborate.</span>
           </div>
           <nav aria-label="Footer" className="flex items-center gap-5">
             <Link to="/codelab" className="transition-colors hover:text-text">
@@ -690,7 +701,7 @@ export default function Home() {
             <Link to="/dashboard" className="transition-colors hover:text-text">
               Dashboard
             </Link>
-            {!user && (
+            {!isFullAccount && (
               <Link to="/login" className="transition-colors hover:text-text">
                 Sign in
               </Link>
