@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Info, Loader2, Pencil, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Code2, DoorOpen, Info, Loader2, Pencil, Plus, X } from 'lucide-react';
 import { db } from '../firebase';
 import {
   addDoc,
@@ -45,6 +45,7 @@ import { cn } from '../lib/utils';
 import { playSound, readSoundEnabled, unlockSounds, writeSoundEnabled } from '../lib/sounds';
 import { useRoomAudio } from '../hooks/useRoomAudio';
 import { Button } from '../components/ui/button';
+import { Card } from '../components/ui/card';
 import Header from './lab/Header';
 import CodeEditor from './lab/CodeEditor';
 import RoomSidebar from './lab/RoomSidebar';
@@ -213,6 +214,7 @@ export default function CodeLab() {
   const [showRoomSettings, setShowRoomSettings] = useState(false);
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const [joinPrefill, setJoinPrefill] = useState(null);
+  const [lobbyTab, setLobbyTab] = useState('join');
   const [copied, setCopied] = useState('');
   const [notice, setNotice] = useState(null);
   const [urlResolving, setUrlResolving] = useState(() => {
@@ -250,6 +252,8 @@ export default function CodeLab() {
   const cancelUrlResolveRef = useRef(null);
   const roomsRequestRef = useRef(0);
   const joinNonceRef = useRef(0);
+  const joinTabRef = useRef(null);
+  const hostTabRef = useRef(null);
 
   const accountName = isFullAccount ? getUserDisplayName(user) : '';
   const displayName = isFullAccount
@@ -281,6 +285,26 @@ export default function CodeLab() {
     }
     setGuestName(readGuestName(uid) || getDefaultGuestName(uid));
   }, [isGuest, uid]);
+
+  // A prefilled password room should always open on the Join tab.
+  useEffect(() => {
+    if (joinPrefill) setLobbyTab('join');
+  }, [joinPrefill]);
+
+  const handleLobbyTabKeyDown = (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next =
+      event.key === 'Home'
+        ? 'join'
+        : event.key === 'End'
+          ? 'host'
+          : lobbyTab === 'join'
+            ? 'host'
+            : 'join';
+    setLobbyTab(next);
+    (next === 'join' ? joinTabRef : hostTabRef).current?.focus();
+  };
 
   const dismissNotice = useCallback(() => {
     clearTimeout(noticeTimerRef.current);
@@ -771,7 +795,7 @@ export default function CodeLab() {
       } catch (error) {
         if (error?.code === 'room/password-required') {
           prefillsJoinForm(listedRoomId, 'This room needs a password. Enter it below to join.');
-          showNotice('That room needs a password. Enter it in the Join a room form.', 'info');
+          showNotice('That room needs a password. Enter it on the Join a room tab.', 'info');
           return;
         }
         showNotice(error?.message || 'Could not join that room. Try again.', 'error');
@@ -1951,19 +1975,31 @@ export default function CodeLab() {
         />
       ) : (
         <>
-          <header className="max-w-2xl">
-            <p className="font-mono text-[11px] uppercase tracking-[0.22em] text-accent">CodeLab</p>
-            <h1 className="mt-3 text-balance text-[34px] font-semibold leading-[1.06] tracking-tight text-text sm:text-5xl">
-              Write code{' '}
-              <span className="font-display text-[1.08em] font-normal italic">together</span>, live.
-            </h1>
-            <p className="mt-4 text-[15px] leading-relaxed text-muted">
-              Shared rooms with live editing, chat, audio and built-in code runs. Join with a room
-              code or start a room of your own. No account needed.
-            </p>
+          <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+            <header className="max-w-2xl">
+              <div className="flex items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent/25 bg-accent-soft text-accent"
+                >
+                  <Code2 className="h-4 w-4" />
+                </span>
+                <p className="font-mono text-[11px] font-medium uppercase tracking-[0.22em] text-accent">
+                  CodeLab
+                </p>
+              </div>
+              <h1 className="mt-4 text-balance text-[30px] font-semibold leading-[1.08] tracking-tight text-text sm:text-[38px]">
+                Write code{' '}
+                <span className="font-display text-[1.08em] font-normal italic">together</span>, live.
+              </h1>
+              <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted sm:text-[15px]">
+                Shared rooms with live editing, chat, audio and built-in code runs. Join with a room
+                code or start your own. No account needed.
+              </p>
+            </header>
 
             {isGuest && (
-              <div className="mt-5">
+              <div>
                 {editingName ? (
                   <NameEditor
                     className="w-full max-w-xs"
@@ -2000,35 +2036,99 @@ export default function CodeLab() {
                 )}
               </div>
             )}
-          </header>
-
-          <div className="mt-8 grid items-stretch gap-5 lg:grid-cols-2">
-            <JoinRoomForm
-              key={joinPrefill?.nonce ?? 'join'}
-              initialCode={joinPrefill?.code || ''}
-              hint={joinPrefill?.hint || ''}
-              onJoin={handleJoinByCode}
-              disabled={!canUseFirestore}
-              onSignIn={goToSignIn}
-            />
-            <CreateRoomForm onCreate={createRoom} canCreate={canUseFirestore} onSignIn={goToSignIn} />
           </div>
 
-          <div className="mt-8">
-            <ActiveRooms
-              myRooms={myRooms}
-              openRooms={openRooms}
-              loading={roomsLoading}
-              error={roomsError}
-              onRetry={loadRooms}
-              onJoin={enterListedRoom}
-              onCopyCode={handleCopyCode}
-              onCopyLink={handleCopyLink}
-              copied={copied}
-              currentUser={user}
-              canUseFirestore={canUseFirestore}
-              onSignIn={goToSignIn}
-            />
+          <div className="mt-7 grid items-start gap-6 lg:grid-cols-[minmax(0,370px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)] xl:gap-8">
+            <Card className="max-w-xl p-2 lg:max-w-none">
+              <div
+                role="tablist"
+                aria-label="Join or host a room"
+                onKeyDown={handleLobbyTabKeyDown}
+                className="grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1"
+              >
+                <button
+                  ref={joinTabRef}
+                  type="button"
+                  role="tab"
+                  id="lobby-tab-join"
+                  aria-selected={lobbyTab === 'join'}
+                  aria-controls="lobby-panel-join"
+                  tabIndex={lobbyTab === 'join' ? 0 : -1}
+                  onClick={() => setLobbyTab('join')}
+                  className={cn(
+                    'inline-flex h-10 items-center justify-center gap-2 rounded-md px-2 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                    lobbyTab === 'join'
+                      ? 'bg-surface text-text shadow-sm'
+                      : 'text-muted hover:text-text',
+                  )}
+                >
+                  <DoorOpen className="h-4 w-4" aria-hidden="true" />
+                  Join a room
+                </button>
+                <button
+                  ref={hostTabRef}
+                  type="button"
+                  role="tab"
+                  id="lobby-tab-host"
+                  aria-selected={lobbyTab === 'host'}
+                  aria-controls="lobby-panel-host"
+                  tabIndex={lobbyTab === 'host' ? 0 : -1}
+                  onClick={() => setLobbyTab('host')}
+                  className={cn(
+                    'inline-flex h-10 items-center justify-center gap-2 rounded-md px-2 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                    lobbyTab === 'host'
+                      ? 'bg-surface text-text shadow-sm'
+                      : 'text-muted hover:text-text',
+                  )}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Host a room
+                </button>
+              </div>
+
+              <div
+                id="lobby-panel-join"
+                role="tabpanel"
+                aria-labelledby="lobby-tab-join"
+                hidden={lobbyTab !== 'join'}
+                className="p-3 pt-4 sm:p-4"
+              >
+                <JoinRoomForm
+                  key={joinPrefill?.nonce ?? 'join'}
+                  initialCode={joinPrefill?.code || ''}
+                  hint={joinPrefill?.hint || ''}
+                  onJoin={handleJoinByCode}
+                  disabled={!canUseFirestore}
+                  onSignIn={goToSignIn}
+                />
+              </div>
+              <div
+                id="lobby-panel-host"
+                role="tabpanel"
+                aria-labelledby="lobby-tab-host"
+                hidden={lobbyTab !== 'host'}
+                className="p-3 pt-4 sm:p-4"
+              >
+                <CreateRoomForm onCreate={createRoom} canCreate={canUseFirestore} onSignIn={goToSignIn} />
+              </div>
+            </Card>
+
+            <div className="min-w-0 max-w-xl lg:max-w-none">
+              <ActiveRooms
+                myRooms={myRooms}
+                openRooms={openRooms}
+                loading={roomsLoading}
+                error={roomsError}
+                onRetry={loadRooms}
+                onJoin={enterListedRoom}
+                onCopyCode={handleCopyCode}
+                onCopyLink={handleCopyLink}
+                copied={copied}
+                currentUser={user}
+                canUseFirestore={canUseFirestore}
+                onSignIn={goToSignIn}
+              />
+            </div>
           </div>
         </>
       )}
