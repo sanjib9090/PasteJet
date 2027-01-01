@@ -53,7 +53,7 @@ export default function CreateRoomForm({ onCreate, canCreate = true, onSignIn })
   };
 
   return (
-    <Card>
+    <Card className="flex h-full flex-col">
       <CardHeader className="flex-row items-start gap-3 space-y-0 p-5 pb-4 sm:p-6 sm:pb-4">
         <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-accent">
           <Plus className="h-4 w-4" aria-hidden="true" />
@@ -67,7 +67,7 @@ export default function CreateRoomForm({ onCreate, canCreate = true, onSignIn })
           </p>
         </div>
       </CardHeader>
-      <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
+      <CardContent className="flex flex-1 flex-col p-5 pt-0 sm:p-6 sm:pt-0">
         {!canCreate ? (
           <>
             <ul className="space-y-2">
@@ -87,7 +87,7 @@ export default function CreateRoomForm({ onCreate, canCreate = true, onSignIn })
             </p>
           </>
         ) : (
-          <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
+          <form onSubmit={handleSubmit} noValidate className="flex flex-1 flex-col gap-3.5">
             <div className="space-y-1.5">
               <Label htmlFor={nameId}>Room name</Label>
               <Input
@@ -159,7 +159,7 @@ export default function CreateRoomForm({ onCreate, canCreate = true, onSignIn })
               </p>
             )}
 
-            <Button type="submit" className="w-full" disabled={submitting}>
+            <Button type="submit" className="mt-auto w-full" disabled={submitting}>
               {submitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (

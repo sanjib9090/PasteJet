@@ -513,7 +513,7 @@ function ClipboardPage() {
   const viewValid = isCompleteCode(viewId);
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
+    <div className="page-shell py-8 sm:py-10">
       <div className="max-w-2xl">
         <p className="font-mono text-[11px] font-medium uppercase tracking-[0.2em] text-accent">Clipboard</p>
         <h1 className="mt-2 text-[30px] font-semibold leading-tight tracking-tight text-text sm:text-[36px]">

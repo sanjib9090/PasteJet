@@ -1743,7 +1743,7 @@ export default function CodeLab() {
   return (
     <div
       className={cn(
-        'mx-auto w-full max-w-6xl px-4 sm:px-6',
+        'page-shell',
         currentRoom ? 'py-5 sm:py-6' : 'py-8 sm:py-12',
       )}
     >
@@ -1902,7 +1902,7 @@ export default function CodeLab() {
             )}
           </header>
 
-          <div className="mt-8 grid items-start gap-5 lg:grid-cols-2">
+          <div className="mt-8 grid items-stretch gap-5 lg:grid-cols-2">
             <JoinRoomForm
               key={joinPrefill?.nonce ?? 'join'}
               initialCode={joinPrefill?.code || ''}

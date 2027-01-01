@@ -270,7 +270,7 @@ export default function PasteView({ theme = 'dark' }) {
   if (status === 'loading') {
     return (
       <div
-        className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8"
+        className="page-shell py-6 sm:py-8"
         aria-busy="true"
         aria-live="polite"
       >
@@ -427,7 +427,7 @@ export default function PasteView({ theme = 'dark' }) {
   const displayViews = meta.views + viewBump;
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+    <div className="page-shell py-6 sm:py-8">
       <div className="flex items-center justify-between gap-3">
         <Link
           to="/"
